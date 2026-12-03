@@ -137,6 +137,8 @@ That gives you the one-line summary + the payload (~120 lines is enough for ever
 
 ## Code synchronization through GitHub
 
+Repository: https://github.com/deanshenmit/Measurement_B1500_MSO44 (public).
+
 GitHub now synchronizes CODE ONLY between the Mac and Windows MATLAB workstation.
 The root allowlist includes +*/ packages (including their READMEs and vendor PDFs),
 main*.m, README.md, .gitignore and .gitattributes. Data/, DataCache/, DataCatalog/,
@@ -145,9 +147,10 @@ catalog selection are manual; the legacy SSH scripts are not the default workflo
 Git pull/push never runs MATLAB or starts the instruments.
 
 Adding .gitignore does not remove already-tracked files or historical versions.
-For this existing local repository, make a NEW root commit for GitHub and keep
-all previous history on a LOCAL backup branch. Perform this one-time transition
-from the current main branch before the first GitHub push:
+The original Mac repository was migrated to a NEW root commit for GitHub, with
+all previous history retained on the LOCAL local-history-before-github branch.
+This migration is ALREADY COMPLETE. The following is historical reference for
+the one-time transition; do not repeat it in the current workspace or a clone:
 
 ```bash
 git branch local-history-before-github
@@ -166,27 +169,27 @@ push ONLY main, never --all/--mirror or the backup branch. The transition is
 one-time only. Existing uncommitted package/main edits become part of the new
 code snapshot, while local data/scripts/tests remain on disk and ignored.
 
-Install GitHub CLI if needed, sign in with HTTPS/browser login, then create the
-empty private remote from this directory:
+GitHub CLI is installed and authenticated on the Mac. For reference, the setup
+commands below create a NEW public remote; do not recreate the existing repository:
 
 ```bash
 brew install gh
 gh auth login
 gh auth setup-git
-gh repo create Measurement_B1500_MSO44 --private --source=. --remote=origin
+gh repo create deanshenmit/Measurement_B1500_MSO44 --public --source=. --remote=origin
 git push -u origin main
 ```
 
-This assumes origin is not yet configured (the current project has none).
-Use the printed repository URL on Windows. Install Git for Windows, open
-PowerShell and clone into a NEW empty directory, for example:
+The existing Mac workspace already has origin configured. On Windows, install
+Git for Windows, open PowerShell and clone into a NEW empty directory:
 
 ```powershell
-git clone https://github.com/YOUR_USER/Measurement_B1500_MSO44.git C:\Lab\Measurement_B1500_MSO44
+git clone https://github.com/deanshenmit/Measurement_B1500_MSO44.git C:\Lab\Measurement_B1500_MSO44
 Set-Location C:\Lab\Measurement_B1500_MSO44
 ```
 
-For a private repository, complete browser authentication when prompted.
+Cloning/pulling this public repository does not require login. Pushing changes
+requires authentication with an account that has write access.
 Do not clone directly over an existing nonempty measurement folder. Existing
 Windows data remain in their old location; copy/select them manually when needed.
 Open this new code folder in MATLAB before running. Instrument drivers, VISA,

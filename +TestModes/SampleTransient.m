@@ -16,6 +16,10 @@ classdef SampleTransient < TestModes.BaseMode
       pulseGeneratorMode 'PulseTrainDescV'  child TestMode driving SPGU.
       chIdx 1                               scope channel.
       vertical_scale 0.01                   V/div on scope.
+      min_vertical_scale 0.001              hard minimum actual V/div;
+                                             RetentionAdaptive supplies .020.
+                                             Applies before acquisition,
+                                             including predicted small signals.
       horizontal_window 40e-3               total time window (s).
       sample_rate 1.25e5                    Sa/s.
       FastFrame_count 100                   number of frames to acquire.
@@ -47,7 +51,8 @@ classdef SampleTransient < TestModes.BaseMode
       rounding. Extrema target the central +/-2 divisions (four total), with
       zero scope voltage centered; raw real-frame clipping is checked before
       averaging. A too-small read-back is retried with a larger command; range
-      clamp fails before SRP. Results.verticalSelection saves this decision.
+      clamp fails before SRP. Results.verticalSelection saves this decision
+      and minimumAllowedScale; min_vertical_scale bounds every block choice.
       Results include requestedScope, actualScope (including waveform preamble),
       waveformTiming and effective_window. No fixed sample count is assumed.
       Block horizontal requests use standard1-2-5 scales and engineering point
@@ -112,6 +117,7 @@ classdef SampleTransient < TestModes.BaseMode
                 pulseGeneratorMode = 'PulseTrainDescV', ...
                 chIdx = 1, ... % oscilloscope channel number
                 vertical_scale = 0.01, ... % Volts per division
+                min_vertical_scale = 1e-3, ... % standalone floor; RetentionAdaptive supplies its common20mV/div
                 vertical_reference_peak = NaN, ... % internal previous-window scope volts
                 vertical_reference_window = NaN, ... % internal previous effective plateau(s)
                 horizontal_window = 40e-3, ... % Seconds
@@ -264,7 +270,10 @@ classdef SampleTransient < TestModes.BaseMode
             end
 
             % MSO44 settings
-            obj.Scope.setVertical(P.chIdx,P.vertical_scale);
+            validateattributes(P.min_vertical_scale,{'numeric'},{'scalar','real','finite','positive'});
+            P.vertical_scale=obj.Scope.setVertical(P.chIdx,max(P.vertical_scale,P.min_vertical_scale));
+            assert(P.vertical_scale>=P.min_vertical_scale,'SampleTransient:VerticalRange', ...
+                'Actual vertical scale is below min_vertical_scale.');
             horizontalParams = obj.Scope.setHorizontal(P.horizontal_scale, ...
                 P.sample_rate, P.horizontal_position, P.horizontal_delay);
             P.horizontal_window = horizontalParams.scale * 10;% Seconds
@@ -343,7 +352,8 @@ classdef SampleTransient < TestModes.BaseMode
             cleanup=onCleanup(@()obj.stopBlockCapture());
             obj.Scope.stop();
             obj.Scope.configFastFrame(false);
-            minimumScale=P.vertical_scale;
+            validateattributes(P.min_vertical_scale,{'numeric'},{'scalar','real','finite','positive'});
+            minimumScale=max(P.vertical_scale,P.min_vertical_scale);
             hasReference=isfinite(P.vertical_reference_peak)&&isfinite(P.vertical_reference_window);
             if hasReference
                 validateattributes(P.vertical_reference_peak,{'numeric'},{'scalar','real','finite','nonnegative'});
@@ -432,7 +442,8 @@ classdef SampleTransient < TestModes.BaseMode
                     [P.vertical_scale,scaleCommand]=obj.setBlockVertical(minimumScale);
                 end
             end
-            vertical=struct(strategy='initial',referencePeak=P.vertical_reference_peak, ...
+            vertical=struct(strategy='initial',minimumAllowedScale=P.min_vertical_scale, ...
+                referencePeak=P.vertical_reference_peak, ...
                 referenceWindow=P.vertical_reference_window,requestedWindow=requestedWidth, ...
                 effectiveWindow=T.meas_t_pulse,minimumScale=minimumScale, ...
                 roundedMinimum=TestModes.SampleTransient.roundVerticalScale(minimumScale), ...

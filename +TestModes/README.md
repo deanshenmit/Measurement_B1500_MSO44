@@ -223,7 +223,22 @@ back-pulse plateau width nor the initial base wait.
 ### Automatic scope Y scale
 
 The first source window of each `V_meas` uses the initial
-`RetentionAdaptive.SampleTransient.self.vertical_scale` (default0.01V/div).
+`RetentionAdaptive.SampleTransient.self.vertical_scale` (default0.01V/div),
+subject to the shared hard floor
+`RetentionAdaptive.self.min_vertical_scale=20e-3` V/div. This common minimum
+also applies to EVERY initial/recovery FindSteadyState, full preparation servo,
+and gate capture. Set it once at the parent, for example:
+
+```matlab
+testOverrides.RetentionAdaptive.self.min_vertical_scale = 20e-3; % 20mV/div
+```
+
+A larger requested/predicted range remains larger. Reducing a prediction or
+changing windows cannot lower the actual scope scale below this value. Block
+acquisition checks hardware read-back and retries larger requests if necessary;
+unsupported ranges fail before pulses. Standalone SampleTransient and
+FindSteadyState retain their previous1mV/div floor unless overridden.
+`verticalSelection.minimumAllowedScale` saves the configured block floor.
 Later source windows use the previous window's actual single-frame extremes,
 including rejected frames, rather than the averaged trace. Reconstruct scope
 voltage as `(currentMatrix + IOffset)*TIA_gain`; offset-restored device current
@@ -233,7 +248,7 @@ choose the largest `peak/effective_window`, so no batch's evidence is diluted.
 
 ```
 predicted_peak = previous_peak * new_effective_window / previous_effective_window
-minimum_scale = predicted_peak / 2                         % V/div
+minimum_scale = max(min_vertical_scale, predicted_peak/2) % V/div
 command_scale = max(0.001, ceil(minimum_scale/0.001)*0.001) % round UP
 ```
 

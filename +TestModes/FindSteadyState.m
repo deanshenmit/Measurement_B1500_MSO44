@@ -27,7 +27,10 @@ classdef FindSteadyState < TestModes.BaseMode
       conductance_ref NaN (S): optional SetConductance preconditioning
       before EVERY run. Actual final steady conductance may differ from ref.
       .SetConductance.* configures coarse tolerance, pulses and readout.
-      Frame envelopes are [M x 2] min/max; auto-scale has a 1mV/div floor.
+      Frame envelopes are [M x 2] min/max. min_vertical_scale=1mV/div is
+      the standalone floor; RetentionAdaptive passes its shared20mV/div default.
+      Initial and automatic requests are bounded; read-back below the configured
+      floor stops before pulses. BBZS feedback/control equations are unchanged.
       .global S/D/Offset_channel/TIA_gain
       .PulseTrainDescV.self          pass-through.
 
@@ -69,6 +72,7 @@ classdef FindSteadyState < TestModes.BaseMode
                 VRead = 0.02, ...      % V
                 chIdx = 1, ...         % oscilloscope channel number
                 vertical_scale = 0.1, ... % Volts per division
+                min_vertical_scale = 1e-3, ... % V/div; parent may impose a larger noise floor
                 horizontal_window = 400e-6, ... % Seconds
                 horizontal_position = 92, ... % 0 to 95
                 sample_rate = 1e6, ... % MS/s
@@ -115,6 +119,8 @@ classdef FindSteadyState < TestModes.BaseMode
         function runExp(obj)
             % RUN Execution loop
             [P, G] = obj.getParam();
+            validateattributes(P.min_vertical_scale,{'numeric'},{'scalar','real','finite','positive'});
+            P.vertical_scale=max(P.vertical_scale,P.min_vertical_scale);
             if ~isnan(P.conductance_ref)
                 validateattributes(P.conductance_ref, {'numeric'}, ...
                     {'scalar','real','finite','positive'});
@@ -172,7 +178,9 @@ classdef FindSteadyState < TestModes.BaseMode
             );
             while ~is_done
                 idx = idx + 1;
-                P.vertical_scale = obj.Scope.setVertical(P.chIdx, P.vertical_scale);
+                P.vertical_scale = obj.Scope.setVertical(P.chIdx,max(P.vertical_scale,P.min_vertical_scale));
+                assert(P.vertical_scale>=P.min_vertical_scale,'FindSteadyState:VerticalRange', ...
+                    'Actual vertical scale is below min_vertical_scale.');
                 obj.B1500.write(sprintf('DI %g,%g,%g', G.Offset_channel, ...
                     P.IRange, P.IOffset));
                 obj.Scope.start();
@@ -209,7 +217,7 @@ classdef FindSteadyState < TestModes.BaseMode
                 P.IOffset = next_x / G.TIA_gain;
                 y_span = max(y_boundary(:,2)) - min(y_boundary(:,1));
                 y_max = max(abs(y_sequence)) + y_span;
-                P.vertical_scale = max(1e-3, y_max / 2);
+                P.vertical_scale = max([1e-3,P.min_vertical_scale,y_max/2]);
 
                 obj.updateMonitor();
             end

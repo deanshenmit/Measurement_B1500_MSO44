@@ -22,6 +22,9 @@ Chrome and click **Instrument Control (e*Scope®)**. Check Stop/Run, FastFrame
 count, horizontal/trigger/vertical settings there. Close the control tab BEFORE
 starting MATLAB acquisition. Do not open/control e*Scope during a run; the home
 page can remain open. Save diagnostic screenshots under local DataCache/.
+If the Mac cannot reach the scope over VPN, use Windows App to open the same
+site in the workstation's native browser. Its control page must also be closed
+before acquisition. Windows-to-scope reachability is independent of Mac VPN access.
 The web interface is separate from the driver's SCPI connection on port 4000.
 SSH helper status reports its own run lock, not desktop MATLAB activity.
 

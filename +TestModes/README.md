@@ -6,8 +6,9 @@ Each `.m` file in this package describes one experiment that can be selected fro
 
 Use the Mac's local scripts/run-remote.sh to deploy committed code through
 GitHub and run a reviewed dashboard over verified-key SSH. Before main_exp,
-review the selected mode, device/channel settings, overrides and expected output
-in Plan mode. Close Chrome's scope Instrument Control tab before acquisition;
+review the selected mode, device/channel settings, overrides, safety limits and
+expected output; no particular conversation mode is required. Close the scope
+Instrument Control tab on both Mac and remote Windows before acquisition;
 inspect that page only after measurement stops. The helper returns live logs,
 preserves MATLAB error exit codes and refreshes the local catalog after a run.
 Retrieve the selected Run folder with get-output.sh; see [the root workflow](../README.md)

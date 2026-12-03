@@ -239,6 +239,8 @@ row. It never automatically purges that quarantine. See [+Utils/README.md](+Util
 Only while measurement is STOPPED, open http://18.25.5.255/ in native Chrome and
 click **Instrument Control (e*Scope®)**. Close the control tab before starting
 MATLAB acquisition; do not inspect/change its control interface during a run.
+If Mac VPN access to the scope fails, use Windows App to view the same site in
+the workstation's native browser; close that control page before acquisition too.
 The helper's status is only one part of confirming the workstation is idle.
 See [+Drivers/README.md](+Drivers/README.md).
 

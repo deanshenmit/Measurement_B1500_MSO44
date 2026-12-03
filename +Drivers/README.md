@@ -179,3 +179,11 @@ still AFTER SPGU completion; increasing it cannot replace missed triggers.
 `setHorizontal` now saves the actual position read-back in delay mode too.
 The driver constructor optionally accepts a VISA-like transport for offline
 protocol tests; normal construction still connects to the same scope.
+
+
+Block trigger source read-back accepts both `AUX` and the vendor's full
+`AUXILIARY` (`AUXiliary`, printed2-1859); mode accepts `NORM`/`NORMAL`.
+Comparison ignores case and surrounding whitespace but still rejects other
+sources/modes. The previous exact `AUX` comparison wrongly rejected full legal
+replies. Setup logs and errors now print the exact source/mode values, retained
+in acquisitionSetup, so a genuine configuration failure is distinguishable.

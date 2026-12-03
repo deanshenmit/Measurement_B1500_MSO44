@@ -66,6 +66,9 @@ classdef SampleTransient < TestModes.BaseMode
       Actual FastFrame count/capacity are checked after final timebase settings.
       acquisitionSetup and acquisitionWait preserve setup, actual counts and
       progress; failures save these before cleanup. Log prints full trigger timing.
+      Block waveform download failures save waveformTransfer/transferFailure
+      before cleanup (frame/phase/expected/received bytes); no automatic rerun.
+      actualScope.waveformTransfer preserves successful download metadata.
       Automatic post-capture padding is at V_rest; back width/base_time stay fixed.
       Results.triggerSafety saves period, record end and available rearm gap.
       Results.timeAlignment saves actual first-point offset from meas rise;
@@ -486,7 +489,15 @@ classdef SampleTransient < TestModes.BaseMode
                 rethrow(ME);
             end
             obj.Scope.waitForUnloading(); obj.Scope.stop();
-            R=obj.Scope.getWaveform(P.chIdx,1:P.FastFrame_count);
+            try
+                R=obj.Scope.getWaveform(P.chIdx,1:P.FastFrame_count);
+            catch ME
+                obj.Results.set(transferFailure=struct(identifier=ME.identifier,message=ME.message));
+                if isprop(obj.Scope,'LastWaveformTransfer')
+                    obj.Results.set(waveformTransfer=obj.Scope.LastWaveformTransfer);
+                end
+                rethrow(ME);
+            end
             t=R.timeVector-T.meas_start;
             assert(size(R.voltageMatrix,1)==numel(t) && ...
                 size(R.voltageMatrix,2)==P.FastFrame_count && numel(t)>1 && ...
@@ -528,6 +539,7 @@ classdef SampleTransient < TestModes.BaseMode
                     'Transferred record exceeds the reserved FastFrame rearm interval.');
             end
             if isfield(R,'waveformPreamble'), actual.waveformPreamble=R.waveformPreamble; end
+            if isfield(R,'waveformTransfer'), actual.waveformTransfer=R.waveformTransfer; end
             obj.Results.set(timeVector=t,currentMatrix=R.voltageMatrix/G.TIA_gain-offset, ...
                 currentIncr=R.yIncr/G.TIA_gain,actualScope=actual, ...
                 baselinePointCount=P.min_baseline_points,baselineSampleIndices=initial, ...

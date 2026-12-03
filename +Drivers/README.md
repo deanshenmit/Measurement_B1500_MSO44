@@ -187,3 +187,29 @@ Comparison ignores case and surrounding whitespace but still rejects other
 sources/modes. The previous exact `AUX` comparison wrongly rejected full legal
 replies. Setup logs and errors now print the exact source/mode values, retained
 in acquisitionSetup, so a genuine configuration failure is distinguishable.
+
+### Verified binary waveform downloads
+
+`getWaveform` downloads each distinct stored FastFrame with its own
+`DATa:FRAMESTARt n;FRAMESTOP n` / `CURVe?` query. It preserves requested column
+order and duplicates, including summary index0. This reads existing scope memory;
+it never restarts acquisition or sends another pulse. For100 x125000-point
+captures, each response contains250kB rather than queuing a25MB batch.
+
+The driver reasserts signed little-endian encoding and two-byte width, validates
+the definite-length IEEE block header against exactly2*actual_record_length,
+reads numeric uint8 payload in at most1MiB pieces (embedded LF is ordinary data),
+checks the final LF/CRLF, then converts a complete payload to int16. The temporary
+per-frame response budget is max(previous VISA timeout,120s), restored on all
+exits. The manual's CURVe? note (printed2-456) warns that asynchronous transfers
+can take seconds and that another command can interrupt a pending response.
+This replaces the old5s readbinblock loop and its blind flush/re-query retries.
+
+A malformed/short/expired reply raises `MSO44:WaveformTransferFailed` once,
+including channel/frame, phase, expected/declared/received payload bytes and
+elapsed/budget. `LastWaveformTransfer` retains these diagnostics on failure.
+Abort/reconnect after a failed binary reply; it is not safe to queue queries
+behind unread data. Successful output adds `waveformTransfer` (requested frames,
+query count, bytes per frame, read chunk size and timeout); calibration/time axes
+are unchanged. Offline transport tests cover the full100 x125000 transfer,
+fragmentation, embedded LF, reordered/duplicate/summary frames and corrupt replies.

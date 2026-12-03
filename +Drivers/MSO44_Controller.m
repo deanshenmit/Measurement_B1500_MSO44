@@ -59,15 +59,19 @@ classdef MSO44_Controller < handle
       STARt/STOP=recLen, fetches preamble (YMULT, YOFF, YZERO, XINCR,
       XZERO, PT_OFF), then either:
         - Standard mode: one CURVe? read.
-        - FastFrame: separates summary (frame 0) from regular frames,
-                     groups regular frames into consecutive chunks
-                     (findConsecutiveChunks), and bulk-reads each chunk.
+        - FastFrame: one CURVe? per distinct requested frame (including summary).
+                     Reads stored acquisitions only; never re-arms the scope.
+      Each query uses a temporary >=120s read timeout, checks the IEEE definite
+      block header against 2*recLen, reads payload in <=1MiB pieces, then LF/CRLF.
+      A short/malformed reply fails once with frame/phase/byte diagnostics;
+      no blind flush/re-query or partial-frame acceptance. Timeout is restored.
       Returns struct array (one element per channel) with fields:
         .timeVector     [recLen x 1] trigger-relative seconds: (i-PT_OFF)*XINCR+XZERO
         .voltageMatrix  [recLen x M] Volts (M = number of frames returned;
                                             scaling = (raw-YOFF)*YMULT+YZERO)
         .yIncr          scalar Volts-per-LSB (granularity)
         .waveformPreamble actual transfer length, XINCR/XZERO/PT_OFF and Y scaling.
+        .waveformTransfer frame order, distinct query count and bytes per frame.
       getWaveform refreshes the instrument record length before transfer.
 
     FRAME INDEX SEMANTICS
@@ -75,7 +79,7 @@ classdef MSO44_Controller < handle
       - frameIndices = 0            = summary frame
       - frameIndices = [1, 2, ...]  = real triggered frames (1-indexed)
       - frameIndices = [0, 2:5]     = mix; summary AND frames 2..5
-      - chunks of consecutive frames are fetched as one batch for speed.
+      - Output columns preserve requested order, including duplicate indices.
 
     LIFECYCLE END
       disconnect()      Re-enable WAVEform display; delete VISA handle.
@@ -90,9 +94,10 @@ classdef MSO44_Controller < handle
       - The AcqState cache (RecordLength, IsFastFrame, NumFrames) is
         populated by setHorizontal / configFastFrame. If you change these
         on the scope outside MATLAB, getWaveform will return wrong shapes.
-      - readbinblock occasionally fails with "compatible" errors when the
-        scope sends fewer bytes than expected. fetchBlockData catches this
-        up to 10 times by reading raw uint8 and re-issuing CURVe?.
+      - LastWaveformTransfer retains channel/frame, phase, declared/received
+        payload bytes, timeout and completion even when downloading fails.
+        A failed transfer may leave an unread reply; abort/reconnect rather
+        than sending another command into that pending binary response.
       - InputBufferSize 100 MB is large for a reason: 4-channel x 12 Mpts
         captures saturate smaller buffers.
     %}
@@ -100,6 +105,7 @@ classdef MSO44_Controller < handle
     properties (SetAccess = private)
         LastAcquisitionSetup = struct()
         LastAcquisitionWait = struct()
+        LastWaveformTransfer = struct()
     end
 
     properties (Access = private)
@@ -563,7 +569,7 @@ classdef MSO44_Controller < handle
                 recLen = obj.query('HORizontal:RECOrdlength?',true);
                 validateattributes(recLen,{'numeric'},{'scalar','finite','integer','positive'});
                 obj.AcqState.RecordLength=recLen;
-                setupCmd = sprintf('DATa:SOUrce %s;WIDth 2;STARt 1;STOP %d', ...
+                setupCmd = sprintf('DATa:ENCdg SRIBinary;SOUrce %s;WIDth 2;STARt 1;STOP %d', ...
                     srcStr, recLen);
                 obj.write(setupCmd);
                 
@@ -581,9 +587,11 @@ classdef MSO44_Controller < handle
                 
                 % 3. Pre-allocate Output Matrix
                 % Pre-allocation is crucial for speed with large data
-                voltageMatrix = zeros(recLen, actualNumFrames);
+                voltageMatrix = zeros(recLen, actualNumFrames, 'int16');
                 
                 if obj.AcqState.IsFastFrame
+                    validateattributes(frameIndices,{'numeric'}, ...
+                        {'vector','real','finite','integer','>=',0,'<=',obj.AcqState.NumFrames});
                     firstFrame=frameIndices(1);
                     if firstFrame==0, firstFrame=obj.AcqState.NumFrames+1; end
                     obj.write(sprintf('DATa:FRAMESTARt %d;FRAMESTOP %d',firstFrame,firstFrame));
@@ -601,75 +609,24 @@ classdef MSO44_Controller < handle
                     error('MSO44:PreambleError', 'Failed to parse waveform preamble.');
                 end
                 
-                % 5. Smart Batch Processing
-                if ~obj.AcqState.IsFastFrame
-                    % -- Standard Mode --
-                    rawADC = obj.fetchLineData();
-                    voltageMatrix(:, 1) = rawADC;
-                    
-                else
-                    % -- Fast Frame Mode --
-                    
-                    % A. Separate Summary Frame (0) from Regular Frames (>0)
-                    maskSummary = (frameIndices == 0);
-                    maskRegular = (frameIndices > 0);
-                    
-                    idxSummary = find(maskSummary);  % Position in output matrix
-                    valRegular = frameIndices(maskRegular); % Actual frame numbers
-                    idxRegular = find(maskRegular);  % Position in output matrix
-                    
-                    % B. Handle Summary Frame (must be fetched individually)
-                    if ~isempty(idxSummary)
-                        obj.write(sprintf('DATa:FRAMESTARt %d;FRAMESTOP %d', ...
-                            obj.AcqState.NumFrames+1, obj.AcqState.NumFrames+1));
-                        rawADC = obj.fetchLineData();
-                        % Handle case where summary maps to multiple requests (unlikely but safe)
-                        for k = 1:length(idxSummary)
-                            voltageMatrix(:, idxSummary(k)) = rawADC;
-                        end
+                % One bounded response at a time: never queue an entire FastFrame
+                % batch behind CURVe?. This also avoids relying on inter-frame
+                % framing conventions and preserves arbitrary requested order.
+                distinctFrames=unique(frameIndices,'stable');
+                fprintf('MSO44 waveform download: %d frame(s), %d points/frame, %.3g MB/frame.\n', ...
+                    numel(distinctFrames),recLen,2*recLen/1e6);
+                for k=1:numel(distinctFrames)
+                    frame=distinctFrames(k);
+                    if obj.AcqState.IsFastFrame
+                        hardwareFrame=frame;
+                        if frame==0, hardwareFrame=obj.AcqState.NumFrames+1; end
+                        obj.write(sprintf('DATa:FRAMESTARt %d;FRAMESTOP %d',hardwareFrame,hardwareFrame));
                     end
-                    
-                    % C. Handle Regular Frames (Chunk Optimization)
-                    if ~isempty(valRegular)
-                        % Identify consecutive regions in requested frames
-                        % e.g., [1 2 3 5 8 9] -> chunks: [1 3], [5 5], [8 9]
-                        chunks = obj.findConsecutiveChunks(valRegular);
-                        
-                        currentOutCol = 1; % Tracker for "Regular" output columns
-                        
-                        for i = 1:size(chunks, 1)
-                            startF = chunks(i, 1);
-                            stopF  = chunks(i, 2);
-                            count  = stopF - startF + 1;
-                            
-                            % Configure Scope for Range
-                            obj.write(sprintf('DATa:FRAMESTARt %d;FRAMESTOP %d', startF, stopF));
-                            
-                            % Fetch Block
-                            if count == 1
-                                rawADC = obj.fetchLineData();
-                            else
-                                % If count > 1, scope returns all data concatenated
-                                rawADC = obj.fetchBlockData(recLen, count);
-                            end
-                            
-                            % Size check Logic
-                            % rawADC will be (recLen) x (count)
-                            if any(isnan(rawADC(:)))
-                                error('MSO44:IncompleteData', 'Data size mismatch. Expected %d pts, got %d.', ...
-                                    recLen*count, sum(~isnan(rawADC(:))));
-                            else
-                                % Assign to the correct columns in the main matrix
-                                % We use idxRegular to map back to user's requested order
-                                targetCols = idxRegular(currentOutCol : currentOutCol + count - 1);
-                                voltageMatrix(:, targetCols) = rawADC;
-                            end
-                            
-                            currentOutCol = currentOutCol + count;
-                        end
-                    end
+                    rawADC=obj.fetchLineData(recLen,chIdx,frame);
+                    columns=find(frameIndices==frame);
+                    voltageMatrix(:,columns)=repmat(rawADC,1,numel(columns));
                 end
-    
+
                 % 6. Convert to Physical Units (Vectorized for Speed)
                 results(wfmIdx).voltageMatrix = ((double(voltageMatrix) - yoff) * ymult) + yzero;
                 
@@ -682,6 +639,10 @@ classdef MSO44_Controller < handle
                     sample_interval=xincr,time_origin=results(wfmIdx).timeVector(1), ...
                     xzero=xzero,point_offset=pointOffset,y_multiplier=ymult, ...
                     y_offset=yoff,y_zero=yzero);
+                results(wfmIdx).waveformTransfer=struct(frame_indices=frameIndices, ...
+                    query_count=numel(distinctFrames),bytes_per_frame=2*recLen, ...
+                    read_chunk_bytes=1024*1024,timeout_seconds=obj.LastWaveformTransfer.timeoutSeconds);
+
             end
             
         end
@@ -786,151 +747,81 @@ classdef MSO44_Controller < handle
             end
         end
 
-        function chunks = findConsecutiveChunks(~, indices)
-            % FINDCONSECUTIVECHUNKS Identifies consecutive ranges
-            % Input:  [1 2 3 5 8 9]
-            % Output: [1 3; 5 5; 8 9] (N x 2 matrix of Start/Stop)
-            
-            if isempty(indices), chunks = []; return; end
-            
-            % Ensure sorted for algorithm (but we map back later)
-            % Note: If user asks for [3, 2, 1], we fetch [1-3] then flip in logic?
-            % For simplicity, this driver assumes user sends sorted or we sort it.
-            % Let's sort to optimize fetch, output mapping handles order.
-            sortedIdx = sort(indices);
-            
-            % Vectorized logic to find breaks
-            d = diff(sortedIdx);
-            breakPoints = [0, find(d > 1), length(sortedIdx)];
-            
-            chunks = zeros(length(breakPoints)-1, 2);
-            
-            for i = 1:length(breakPoints)-1
-                idxStart = breakPoints(i) + 1;
-                idxEnd   = breakPoints(i+1);
-                chunks(i, 1) = sortedIdx(idxStart);
-                chunks(i, 2) = sortedIdx(idxEnd);
+        function rawData = fetchLineData(obj,recLen,channel,frame)
+            % Vendor block syntax (printed2-9) and CURVe? asynchronous-transfer
+            % warning (2-456). One frame per query (DATA:FRAMESTART/STOP,2-462).
+            % Read uint8 first: typecast must never see an odd/truncated payload.
+            previousTimeout=obj.VisaObj.Timeout;
+            timeout=max(previousTimeout,120);
+            restore=onCleanup(@()obj.restoreTimeout(previousTimeout));
+            obj.VisaObj.Timeout=timeout;
+            clock=tic;
+            obj.LastWaveformTransfer=struct(channel=channel,frame=frame, ...
+                recordLength=recLen,expectedBytes=2*recLen,declaredBytes=NaN, ...
+                receivedBytes=0,phase='header',timeoutSeconds=timeout, ...
+                elapsedSeconds=0,complete=false);
+            try
+                writeline(obj.VisaObj,'CURVe?');
+                header=obj.readWaveformBytes(2,clock);
+                assert(header(1)==uint8('#') && header(2)>=uint8('1') && header(2)<=uint8('9'), ...
+                    'MSO44:BinaryHeader','Expected a definite-length #<1..9> block; received %s.',mat2str(header'));
+                digits=obj.readWaveformBytes(double(header(2)-uint8('0')),clock);
+                assert(all(digits>=uint8('0') & digits<=uint8('9')), ...
+                    'MSO44:BinaryHeader','Non-decimal payload length in block header.');
+                declared=str2double(char(digits'));
+                obj.LastWaveformTransfer.declaredBytes=declared;
+                assert(declared==2*recLen,'MSO44:BinaryLength', ...
+                    'Block declares %d payload bytes; expected %d (2 bytes/point).',declared,2*recLen);
+                obj.LastWaveformTransfer.phase='payload';
+                payload=obj.readWaveformBytes(declared,clock);
+                obj.LastWaveformTransfer.phase='terminator';
+                terminator=obj.readWaveformBytes(1,clock);
+                if terminator==13, terminator=obj.readWaveformBytes(1,clock); end
+                assert(terminator==10,'MSO44:BinaryTerminator','Expected LF after the binary payload; got %d.',terminator);
+                rawData=typecast(payload,'int16');
+                [~,~,endian]=computer;
+                if endian=='B', rawData=swapbytes(rawData); end
+                rawData=rawData(:);
+                obj.LastWaveformTransfer.phase='complete';
+                obj.LastWaveformTransfer.complete=true;
+                obj.LastWaveformTransfer.elapsedSeconds=toc(clock);
+            catch ME
+                info=obj.LastWaveformTransfer;
+                obj.LastWaveformTransfer.elapsedSeconds=toc(clock);
+                failure=MException('MSO44:WaveformTransferFailed', ...
+                    ['CH%d frame %d download failed during %s: payload %d/%d bytes ' ...
+                    '(header declares %g), elapsed %.3g s, read timeout %.3g s. %s ' ...
+                    'Transfer was not retried; acquisition was not repeated.'], ...
+                    channel,frame,info.phase,info.receivedBytes,info.expectedBytes, ...
+                    info.declaredBytes,toc(clock),timeout,ME.message);
+                failure=addCause(failure,ME); throw(failure);
             end
         end
-        
-        function rawData = fetchLineData(obj)
-            % FETCHRAWDATA Low-level wrapper for CURVe? and readbinblock
 
-            writeline(obj.VisaObj, 'CURVe?');
-            
-            % readbinblock handles the #NXXXX header automatically
-            rawData = readbinblock(obj.VisaObj, 'int16')';
-            
-            % Flush the newline character
-            read(obj.VisaObj, 1, 'char');
-        end
-
-        function rawData = fetchBlockData(obj, recLen, numFrames)
-            % FETCHRAWDATA Low-level wrapper for CURVe? and readbinblock
-            for tryIdx = 1:10
-                try
-                    rawData = NaN(recLen, numFrames);
-        
-                    fprintf('Fetching large block of data...\n');
-        
-                    writeline(obj.VisaObj, 'CURVe?');
-                    
-                    % readbinblock handles the #NXXXX header automatically
-                    for frameIdx = 1: numFrames
-                        rawData(:, frameIdx) = readbinblock(obj.VisaObj, 'int16')';
-        
-                        % Flush the newline character
-                        read(obj.VisaObj, 1, 'char');
-                    end
-                    return
-                catch ME
-                    if contains(ME.message, 'compatible')
-                        warning('Readbinblock error!');
-                        maxWaitTime = 120; 
-                        num2read = recLen * numFrames / 10;
-                        t = tic;
-                        flushed = false;
-                        
-                        while toc(t) < maxWaitTime
-                            try
-                                rawStream = read(obj.VisaObj, num2read, 'uint8');
-                                
-                                if isempty(rawStream)
-                                    flushed = true;
-                                    break    
-                                else
-                                    pause(0.5);
-                                end
-                                
-                            catch ME2
-                                if contains(ME2.identifier, 'Timeout') || contains(ME2.message, 'Timeout')
-                                    flushed = true;
-                                    break
-                                else
-                                    flushed = false;
-                                    break;
-                                end
-                            end
-                        end
-                        if flushed
-                            continue;
-                        else
-                            error('MSO44:ReadError', 'Unable to flush read buffer.');
-                        end
-                    end
-                    rethrow(ME);
+        function bytes=readWaveformBytes(obj,count,clock)
+            % Numeric read ignores embedded LF bytes; payload length comes from
+            % the checked header, never from a terminator search or buffer flush.
+            bytes=zeros(count,1,'uint8');
+            received=0;
+            while received<count
+                remaining=obj.LastWaveformTransfer.timeoutSeconds-toc(clock);
+                assert(remaining>0,'MSO44:BinaryTimeout','Waveform response exceeded its read budget.');
+                obj.VisaObj.Timeout=remaining;
+                requested=min(count-received,1024*1024);
+                part=read(obj.VisaObj,requested,'uint8');
+                n=numel(part);
+                assert(n>0 && n<=requested,'MSO44:BinaryIncomplete', ...
+                    'Read returned %d/%d bytes during %s (%d/%d bytes in this segment).', ...
+                    n,requested,obj.LastWaveformTransfer.phase,received,count);
+                bytes(received+(1:n))=uint8(part(:)); received=received+n;
+                if strcmp(obj.LastWaveformTransfer.phase,'payload')
+                    obj.LastWaveformTransfer.receivedBytes=received;
                 end
             end
-            error('MSO44:ReadError', 'Unable to read data with compatible size.');
         end
 
-        function rawData = fetchBlockDataOld(obj, recLen, numFrames)
-            % FETCHRAWDATA Manually calculates packet size and reads pure data
-            % Returns: A column vector (int16) of size [recLen * numFrames x 1]
-            
-            fprintf('Fetching large block of data...\n');
-
-            oldTimeout = obj.VisaObj.Timeout;
-            BlockTimeout = 120; 
-            obj.VisaObj.Timeout = BlockTimeout;
-
-            writeline(obj.VisaObj, 'CURVe?');
-        
-            % 1. Calculate the size of ONE frame packet
-            % Formula: Header(#NXXXX) + Data(2*recLen) + Terminator(\n)
-            
-            dataBytes = recLen * 2;              % 2 bytes per point (SRIbinary)
-            numDigits = length(num2str(dataBytes)); % Calculate N
-            headerSize = 1 + 1 + numDigits;      % '#' + 'N' + 'XXXX'
-            termSize = 1;                        % '\n' (usually 1 byte)
-            
-            bytesPerFrame = headerSize + dataBytes + termSize;
-            
-            % 2. Calculate TOTAL bytes for this chunk
-            totalBytesToRead = bytesPerFrame * numFrames;
-            
-            % 3. Read everything as a raw byte stream (uint8)
-            % This prevents the blocking issue by reading exactly what is expected
-            rawStream = read(obj.VisaObj, totalBytesToRead, 'uint8');
-            obj.VisaObj.Timeout = oldTimeout;
-            
-            % 4. Reshape to separate frames [BytesPerFrame x NumFrames]
-            % If data is incomplete, this reshape might error, which is good for debugging
-            try
-                rawMatrix = reshape(rawStream, bytesPerFrame, numFrames);
-            catch
-                error('Data incomplete. Expected %d bytes, got %d.', totalBytesToRead, length(rawStream));
-            end
-            
-            % 5. Strip Header and Terminator (Slicing)
-            % Keep only the middle part (the actual waveform bytes)
-            cleanBytes = rawMatrix((headerSize + 1) : (end - termSize), :);
-            
-            % 6. Convert to int16 (SRIbinary is Little Endian, PC is Little Endian)
-            % typecast works on the whole block linearly
-            rawData = typecast(uint8(cleanBytes(:)), 'int16');
-            
-            % At this point, rawData is a (recLen * numFrames) x 1 vector.
+        function restoreTimeout(obj,value)
+            obj.VisaObj.Timeout=value;
         end
     end
 end

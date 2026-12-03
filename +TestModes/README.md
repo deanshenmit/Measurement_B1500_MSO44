@@ -275,6 +275,13 @@ The raw child record saves the same selection; gate capture metadata retains it.
 
 ### Actual timebase and transferred records
 
+Block `SampleTransient` saves successful binary download metadata under
+`actualScope.waveformTransfer`. A failed download saves `transferFailure` and
+the driver's `waveformTransfer` diagnostics before cleanup, separately from
+`acquisitionWait`: completed100-frame acquisition does not prove that all data
+were downloaded. Scope downloads are now one stored frame per query, with byte
+validation and a temporary >=120s response budget; no pulse/acquisition is rerun.
+
 `horizontal_windows` is the REQUESTED plateau duration. Acquisition is delayed
 from the sequence-start trigger to the pre-meas base interval. The final
 FastFrame/single layout is enabled before horizontal negotiation. The driver

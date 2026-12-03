@@ -285,20 +285,46 @@ For a batch with more than one actual repeat, the sequence period is enforced
 AFTER horizontal rounding and final ALWG compilation:
 
 ```
-sequence_period >= actual_capture_start + 1.5*actual_record_duration
-                   + 4/actual_sample_rate
+sequence_period >= actual_capture_start + actual_record_duration
+                   + max(0.5, actual_position/100)*actual_record_duration
+                   + actual_holdoff + rearm_extra_time + 4/actual_sample_rate
 ```
 
 Thus the NEXT trigger comes at least1/2 of a full record duration AFTER the
-current delayed record ends, with four extra sample intervals of transfer slack.
+current delayed record ends. In addition, the actual holdoff, an explicit
+`rearm_extra_time=1e-3` s margin, and four sample intervals are reserved. The
+previous implementation reserved ONLY four intervals beyond the half-window
+(0.32us at12.5MS/s), which did not establish a hardware rearm guarantee. The
+1ms default is practical headroom, not a vendor-specified settling guarantee.
+Delay mode position is read back rather than assumed when calculating prefill.
 Comparing period with1.5*duration alone would miss the conditioning-to-capture
 delay. Only uncaptured V_base padding after the end diagnostic is extended;
 base_time, meas width, back pulse width and the acquired tail remain unchanged.
 Terminal single shots need no repeat guard. Final reduced single-frame batches
 also need no guard because they emit no following trigger. `triggerSafety` saves
-the requested ratio, sequence period, record end and negotiated/actual rearm gaps.
+the requested ratio, sequence period, record end, prefill/holdoff/extra slack
+and negotiated/actual rearm gaps. Block capture explicitly clears inherited
+holdoff to TIME0, verifies the actual value and real frame count/capacity, and
+saves `acquisitionSetup`. `acquisitionWait` retains actual frame progress on
+success or timeout; `acquisitionFailure` preserves errors before cleanup. The
+console prints trigger-relative capture start/end, compiled period and available
+gap. A frame-capacity clamp fails BEFORE pulsing; a still-running50/100 capture
+is reported with its actual count, rather than a generic30s timeout.
 Transferred axes are checked again against the guard. Acquisition completion
 still verifies the real frame count; a missed trigger is an explicit error.
+To tune additional repeated-shot margin without changing BBZS, set these
+SampleTransient parameters (seconds), for example2ms:
+
+```matlab
+testOverrides.RetentionAdaptive.PulseParamServo.SampleTransient.self.rearm_extra_time = 2e-3;
+testOverrides.RetentionAdaptive.SampleTransient.self.rearm_extra_time = 2e-3;
+```
+
+The first applies to preparation servo; the second applies to gate/source.
+There is no extra rearm padding for actual repeat=1, even with a large parameter.
+The retained30s acquisition timeout is after SPGU completion; the code does not
+rerun a failed train or treat missing shots as a successful batch.
+
 The old55/40 ratio has been replaced after bench-observed missed triggers.
 The required post-record gap is now at leastHALF the actual record duration;
 a hardware/firmware guarantee still requires bench verification.

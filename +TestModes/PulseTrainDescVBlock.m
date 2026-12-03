@@ -15,7 +15,8 @@ classdef PulseTrainDescVBlock < TestModes.PulseGenerator
       without changing back_t_pulse. capture_margin is automatic acquisition
       padding, not a conditioning wait. For repeated captures SampleTransient
       may extend it at V_rest so the next trigger follows the delayed record
-      end by at least1/2 record durations. It is outside the acquired tail.
+      end by at least1/2 record durations plus read-back holdoff and extra
+      rearm margin (SampleTransient default1ms). It is outside the acquired tail.
       Trigger is at sequence start; delayed acquisition samples the pre-meas base interval and the complete response.
 
     INPUTS .self

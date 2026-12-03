@@ -27,6 +27,10 @@ classdef MSO44_Controller < handle
                          Returns struct with .scale .sample_rate
                          .record_length; also requested settings, record_duration,
                          read-back delay_time and capture_start.
+      prepareBlockAcquisition(expectedFrames) owns AUX/Normal triggering, resets
+                         inherited holdoff to TIME0 and reads its actual value;
+                         restores/verifies real COUNt/MAXFRames after timebase changes.
+                         LastAcquisitionSetup preserves old/new holdoff and frame limits.
       setTriggerEdge(ch, mode, level, slope)
                          TRIGger:A:TYPe EDGE, mode AUTO/NORMal, source
                          CHn or AUX, slope RISe/FALL. Levels per source.
@@ -77,6 +81,10 @@ classdef MSO44_Controller < handle
                          disconnect. Survives Ctrl+C.
 
     PITFALLS
+      - LastAcquisitionWait retains actual frame counts/progress on timeout;
+        timeout errors distinguish a running incomplete capture from a stopped one.
+        Optional constructor transport supports offline tests; ordinary construction
+        still opens the same physical scope.
       - The AcqState cache (RecordLength, IsFastFrame, NumFrames) is
         populated by setHorizontal / configFastFrame. If you change these
         on the scope outside MATLAB, getWaveform will return wrong shapes.
@@ -86,6 +94,11 @@ classdef MSO44_Controller < handle
       - InputBufferSize 100 MB is large for a reason: 4-channel x 12 Mpts
         captures saturate smaller buffers.
     %}
+
+    properties (SetAccess = private)
+        LastAcquisitionSetup = struct()
+        LastAcquisitionWait = struct()
+    end
 
     properties (Access = private)
         ResourceID
@@ -125,13 +138,17 @@ classdef MSO44_Controller < handle
     end
 
     methods
-        function obj = MSO44_Controller()
+        function obj = MSO44_Controller(transport)
             % Initializing
             obj.ResourceID = 'TCPIP0::18.25.5.255::4000::SOCKET';
-            try
-                obj.VisaObj = visadev(obj.ResourceID);
-            catch ME
-                error('MSO44:ConnectionFailed', 'Could not connect to scope. Check IP and Port 4000.');
+            if nargin<1 || isempty(transport)
+                try
+                    obj.VisaObj = visadev(obj.ResourceID);
+                catch ME
+                    error('MSO44:ConnectionFailed', 'Could not connect to scope. Check IP and Port 4000.');
+                end
+            else
+                obj.VisaObj = transport; % Offline transport; no VISA/resource lookup.
             end
             obj.Connected = true;
             obj.VisaObj.ByteOrder = 'little-endian'; % Tektronix is Little Endian
@@ -260,6 +277,7 @@ classdef MSO44_Controller < handle
             if delayTime > 0
                 obj.write(sprintf(':HORizontal:DELay:MODe ON;TIMe %.17g', delayTime + params.scale * 5));
                 params.delay_time=obj.query('HORizontal:DELay:TIMe?',true);
+                params.position=obj.query('HORizontal:POSition?',true);
                 params.capture_start=params.delay_time-params.scale*5;
             else
                 params.delay_time=0;
@@ -385,29 +403,87 @@ classdef MSO44_Controller < handle
            
         end
 
-        function waitForAcquisition(obj, timeoutSeconds, expectedFrames)
-            % Wait for STOPAfter SEQuence completion, without a blocking *OPC?.
+        function info=prepareBlockAcquisition(obj,expectedFrames)
+            % Own repeated AUX triggering; never inherit a front-panel holdoff.
+            validateattributes(expectedFrames,{'numeric'},{'scalar','finite','integer','positive'});
+            obj.LastAcquisitionSetup=struct(expectedFrames=expectedFrames);
+            obj.setTriggerEdge();
+            previousMode=obj.query('TRIGger:A:HOLDoff:BY?');
+            previousTime=obj.query('TRIGger:A:HOLDoff:TIMe?',true);
+            obj.write('TRIGger:A:HOLDoff:BY TIMe;TIMe 0');
+            mode=obj.query('TRIGger:A:HOLDoff:BY?');
+            holdoff=obj.query('TRIGger:A:HOLDoff:TIMe?',true);
+            fastFrame=obj.query('HORizontal:FASTframe:STATE?',true)~=0;
+            configured=1; maximum=1;
+            if fastFrame
+                % Timebase changes may constrain COUNt; restore/read it AFTER them.
+                obj.write(sprintf('HORizontal:FASTframe:COUNt %d',expectedFrames));
+                configured=obj.query('HORizontal:FASTframe:COUNt?',true);
+                maximum=obj.query('HORizontal:FASTframe:MAXFRames?',true);
+            end
+            info=struct(expectedFrames=expectedFrames,configuredFrames=configured, ...
+                maximumFrames=maximum,fastFrame=fastFrame, ...
+                previousHoldoffMode=previousMode,previousHoldoffTime=previousTime, ...
+                holdoffMode=mode,holdoffTime=holdoff, ...
+                triggerSource=obj.query('TRIGger:A:EDGE:SOUrce?'), ...
+                triggerMode=obj.query('TRIGger:A:MODe?'));
+            obj.LastAcquisitionSetup=info;
+            fprintf(['MSO44 Block setup: frames requested/configured/max = %d/%g/%g; ' ...
+                'holdoff %s %.9g s -> %s %.9g s.\n'], ...
+                expectedFrames,configured,maximum,previousMode,previousTime,mode,holdoff);
+            assert(strcmpi(mode,'TIME') && isfinite(holdoff) && holdoff>=0, ...
+                'MSO44:Holdoff','Unable to establish deterministic time holdoff.');
+            assert(strcmpi(info.triggerSource,'AUX') && startsWith(upper(info.triggerMode),'NORM'), ...
+                'MSO44:TriggerSetup','Block capture requires AUX edge triggering in Normal mode.');
+            assert((expectedFrames==1 || fastFrame) && configured==expectedFrames && maximum>=expectedFrames, ...
+                'MSO44:FrameConfiguration', ...
+                'Requested %d frames; actual FastFrame=%d, COUNt=%g, MAXFRames=%g. No pulses emitted.', ...
+                expectedFrames,fastFrame,configured,maximum);
+            obj.AcqState.IsFastFrame=fastFrame;
+            obj.AcqState.NumFrames=configured;
+        end
+
+        function info=waitForAcquisition(obj, timeoutSeconds, expectedFrames)
+            % Poll real progress; retain counts even when the scope stays armed.
             if nargin < 2, timeoutSeconds = 120; end
             if nargin < 3, expectedFrames = 1; end
             validateattributes(timeoutSeconds, {'numeric'}, {'scalar','finite','positive'});
-            started = tic;
-            while obj.query('ACQuire:STATE?', true) ~= 0
-                if toc(started) > timeoutSeconds
+            info=struct(expectedFrames=expectedFrames,actualFrames=NaN, ...
+                acquisitionState=NaN,elapsedSeconds=0,timeoutSeconds=timeoutSeconds, ...
+                complete=false,progress=zeros(0,3));
+            obj.LastAcquisitionWait=info;
+            started=tic; previous=-1;
+            while true
+                state=obj.query('ACQuire:STATE?',true);
+                if obj.AcqState.IsFastFrame
+                    actual=obj.query('ACQuire:NUMFRAMESACQuired?',true);
+                else
+                    actual=obj.query('ACQuire:NUMACq?',true);
+                end
+                elapsed=toc(started);
+                info.actualFrames=actual; info.acquisitionState=state; info.elapsedSeconds=elapsed;
+                if actual~=previous || state==0
+                    info.progress(end+1,:)=[elapsed actual state];
+                    previous=actual;
+                end
+                obj.LastAcquisitionWait=info;
+                if state==0, break; end
+                if elapsed>timeoutSeconds
                     obj.stop();
+                    fprintf('MSO44 acquisition timeout: %g/%d frames, state=%g, elapsed=%.3g s.\n', ...
+                        actual,expectedFrames,state,elapsed);
                     error('MSO44:AcquisitionTimeout', ...
-                        'Acquisition did not finish within %.3g seconds.', timeoutSeconds);
+                        ['Acquisition did not finish within %.3g seconds after SPGU completion. ' ...
+                        'Captured %g/%d frames; acquisition state=%g.'], ...
+                        timeoutSeconds,actual,expectedFrames,state);
                 end
                 pause(0.1);
             end
-            if obj.AcqState.IsFastFrame
-                actual = obj.query('ACQuire:NUMFRAMESACQuired?', true);
-            else
-                actual = obj.query('ACQuire:NUMACq?', true);
-            end
-            if ~isfinite(actual) || actual < expectedFrames
+            if ~isfinite(actual) || actual~=expectedFrames
                 error('MSO44:IncompleteAcquisition', ...
                     'Expected %d completed frames; instrument reports %g.', expectedFrames, actual);
             end
+            info.complete=true; obj.LastAcquisitionWait=info;
         end
 
         function waitForUnloading(obj)

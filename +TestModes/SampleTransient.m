@@ -54,7 +54,13 @@ classdef SampleTransient < TestModes.BaseMode
       counts (e.g.1ms/div and125k points at12.5MS/s), rounded UP. Actual scale,
       rate/length/delay and effective plateau remain authoritative and saved.
       Multi-frame blocks enforce sequence_time >= capture_start + 1.5*
-      actual_record_duration, plus four sample intervals of transfer slack.
+      actual_record_duration, plus actual holdoff and extra rearm slack.
+      rearm_extra_time=1ms (nonnegative seconds): extra margin beyond half a
+      record, plus four sample intervals. Enforced ONLY for repeat>1.
+      Block acquisition resets inherited holdoff to TIME0 and reads it back.
+      Actual FastFrame count/capacity are checked after final timebase settings.
+      acquisitionSetup and acquisitionWait preserve setup, actual counts and
+      progress; failures save these before cleanup. Log prints full trigger timing.
       Automatic post-capture padding is at V_rest; back width/base_time stay fixed.
       Results.triggerSafety saves period, record end and available rearm gap.
       Results.timeAlignment saves actual first-point offset from meas rise;
@@ -119,6 +125,7 @@ classdef SampleTransient < TestModes.BaseMode
                 max_record_length = 31.25e6, ...
                 max_total_points = 31.25e6, ...
                 acquisition_timeout_margin = 30, ...
+                rearm_extra_time = 1e-3, ... % seconds beyond half-window; repeated blocks only
                 skip_init_shutdown = false, ... % Skip SMU init and shutdown (set true when used as sub-mode)
                 ADCIntMode  = 2, ...     % 0 - Auto, 1 - Manual, 2 - PLC
                 ADCFactor   = 3, ...    % integration time coefficient (PLC N)
@@ -388,9 +395,20 @@ classdef SampleTransient < TestModes.BaseMode
             obj.PulseGenerator.update_parameter(meas_t_pulse=requestedWidth+max(0,extra), ...
                 capture_margin=max(10e-6,4/H.sample_rate));
             T=obj.PulseGenerator.CachedALWG.Timing;
+            validateattributes(P.rearm_extra_time,{'numeric'},{'scalar','real','finite','nonnegative'});
+            try
+                setup=obj.Scope.prepareBlockAcquisition(P.FastFrame_count);
+            catch ME
+                obj.Results.set(actualScope=H,acquisitionSetup=obj.Scope.LastAcquisitionSetup);
+                rethrow(ME);
+            end
+            obj.Results.set(acquisitionSetup=setup);
             ratio=1.5; % At least HALF a full record after delayed capture, before next trigger.
+            prefill=.5*actualDuration;
+            if isfield(H,'position'), prefill=max(prefill,H.position/100*actualDuration); end
+            slack=P.rearm_extra_time+4/H.sample_rate;
             if P.FastFrame_count>1
-                requiredEnd=actualStart+ratio*actualDuration+4/H.sample_rate;
+                requiredEnd=actualStart+actualDuration+prefill+setup.holdoffTime+slack;
                 missing=max(0,requiredEnd-T.sequence_time);
                 if missing>0
                     % Extend only uncaptured V_base padding, never meas/back.
@@ -405,7 +423,9 @@ classdef SampleTransient < TestModes.BaseMode
                 recordDuration=actualDuration,captureStart=actualStart, ...
                 recordEnd=actualStart+actualDuration,sequencePeriod=T.sequence_time, ...
                 rearmGap=T.sequence_time-actualStart-actualDuration, ...
-                minimumRearmGap=(ratio-1)*actualDuration,transferSlack=4/H.sample_rate);
+                minimumRearmGap=(ratio-1)*actualDuration,transferSlack=4/H.sample_rate, ...
+                prefillTime=prefill,holdoffTime=setup.holdoffTime,rearmExtraTime=P.rearm_extra_time, ...
+                reservedSlack=slack,requiredRearmGap=prefill+setup.holdoffTime+slack);
             if hasReference
                 minimumScale=max(minimumScale,P.vertical_reference_peak*T.meas_t_pulse/P.vertical_reference_window/2);
                 if P.vertical_scale<minimumScale
@@ -441,9 +461,19 @@ classdef SampleTransient < TestModes.BaseMode
                     obj.B1500.smooth_force(1,source);
                 end
             end
-            obj.Scope.setTriggerEdge();
+            fprintf(['MSO44 Block timing: capture [%.9g, %.9g] s from trigger; record=%.9g s; ' ...
+                'period=%.9g s; gap=%.9g s (rearm enforced=%d, half-window=%.9g, extra=%.9g, holdoff=%.9g).\n'], ...
+                actualStart,actualStart+actualDuration,actualDuration,T.sequence_time, ...
+                safety.rearmGap,safety.enforced,.5*actualDuration,slack,setup.holdoffTime);
             obj.Scope.start(); obj.PulseGenerator.run();
-            obj.Scope.waitForAcquisition(P.acquisition_timeout_margin,P.FastFrame_count);
+            try
+                wait=obj.Scope.waitForAcquisition(P.acquisition_timeout_margin,P.FastFrame_count);
+                obj.Results.set(acquisitionWait=wait);
+            catch ME
+                obj.Results.set(acquisitionWait=obj.Scope.LastAcquisitionWait, ...
+                    acquisitionFailure=struct(identifier=ME.identifier,message=ME.message));
+                rethrow(ME);
+            end
             obj.Scope.waitForUnloading(); obj.Scope.stop();
             R=obj.Scope.getWaveform(P.chIdx,1:P.FastFrame_count);
             t=R.timeVector-T.meas_start;
@@ -480,7 +510,9 @@ classdef SampleTransient < TestModes.BaseMode
             safety.actualRecordEnd=R.timeVector(1)+actual.record_duration;
             safety.actualRearmGap=T.sequence_time-safety.actualRecordEnd;
             if P.FastFrame_count>1
-                assert(safety.actualRearmGap>=(ratio-1)*actual.record_duration-1e-8, ...
+                actualPrefill=.5*actual.record_duration;
+                if isfield(H,'position'), actualPrefill=max(actualPrefill,H.position/100*actual.record_duration); end
+                assert(safety.actualRearmGap>=actualPrefill+setup.holdoffTime+P.rearm_extra_time-1e-8, ...
                     'SampleTransient:TriggerSpacing', ...
                     'Transferred record exceeds the reserved FastFrame rearm interval.');
             end

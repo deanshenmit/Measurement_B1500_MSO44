@@ -148,3 +148,34 @@ reads the actual rate, programs an engineering HORizontal:RECOrdlength count
 (Manual mode, vendor printed2-660), then re-queries actual scale/rate/length before
 setting delay. requested.minimum_scale/scale/record_length/nice_values preserve
 the selection. Four-argument legacy calls do not opt into this rounding.
+
+
+### Repeated block trigger setup and incomplete-frame diagnostics
+
+`prepareBlockAcquisition(expectedFrames)` is called after the final horizontal
+negotiation and before any SPGU pulse. It selects AUX rising-edge Normal
+triggering, saves the inherited trigger holdoff, requests `HOLDoff:BY TIMe` /
+`HOLDoff:TIMe 0`, and reads the actual mode/time back. The actual read-back
+holdoff participates in the repeated-shot interval, even if hardware clamps zero
+to a positive minimum. Legacy/FSS calls to `setTriggerEdge` retain their existing
+behavior; this explicit setup belongs to block SampleTransient only.
+
+The method re-applies `HORizontal:FASTframe:COUNt` AFTER timebase changes and
+checks real `STATE?`, `COUNt?` and `MAXFRames?` rather than trusting the cache.
+The vendor manual (printed2-644) explicitly allows silently constraining COUNt
+when record length limits capacity. A mismatch fails before pulses, with
+requested/configured/maximum counts. `LastAcquisitionSetup` and child
+`Results.acquisitionSetup` retain these readings plus old/new holdoff.
+
+`waitForAcquisition` now returns diagnostics and saves `LastAcquisitionWait`:
+expected/actual frames, last acquisition state, elapsed/budget, completion flag,
+and a compact progress table `[seconds, frames, state]`. A running50/100 capture
+raises AcquisitionTimeout with those counts; an already-stopped50/100 capture
+raises IncompleteAcquisition. Block SampleTransient saves acquisitionWait and
+acquisitionFailure BEFORE emergency cleanup. This is diagnostic reporting, not
+an automatic rerun or acceptance of missing frames. The existing30s timeout is
+still AFTER SPGU completion; increasing it cannot replace missed triggers.
+
+`setHorizontal` now saves the actual position read-back in delay mode too.
+The driver constructor optionally accepts a VISA-like transport for offline
+protocol tests; normal construction still connects to the same scope.

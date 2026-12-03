@@ -23,6 +23,8 @@ classdef GateCheck < TestModes.BaseMode
       .IVSweep.self        IVSweep parameters (refined sweep around Vg0)
       .IVBinarySearch.self IVBinarySearch parameters (initial seed)
       .ReadOnce.self       ReadOnce parameters (per-Vg drain reads)
+      global.gateSafetyEnabled validates the entire DC gate range and binary
+      search bias before any sub-mode; main_exp now uses +/-0.2V low-field IV.
 
     OUTPUT TREE
       VZero       1            refined zero-current Vg (V)
@@ -131,8 +133,12 @@ classdef GateCheck < TestModes.BaseMode
     methods (Access = protected)
         function runExp(obj)
             % RUN Execution loop
-            P = obj.getParam();
+            [P,G] = obj.getParam();
             R = obj.getParam('ReadOnce');
+            if Utils.GateSafety.enabled(G)
+                Utils.GateSafety.dc([P.V_start P.V_stop]);
+                B=obj.BinarySearch.getParam(); Utils.GateSafety.dc(B.Vg_read);
+            end
 
             obj.BinarySearch.run();
             V_force_raw = obj.BinarySearch.Results.VSearch;

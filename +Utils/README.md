@@ -18,6 +18,7 @@ This package holds the project's reusable building blocks. None of these classes
 | Offline plotting + theme | [Visualization.m](Visualization.m) |
 | Generic black-box zero-seeker (PI / MPC) | [BlackBoxZeroSeeker.m](BlackBoxZeroSeeker.m) |
 | Independent SPGU ALW/ALS binary validation and exact waveform reconstruction | [decodeALWG.m](decodeALWG.m) |
+| Opt-in programmed gate voltage and sliding-window exposure checks | [GateSafety.m](GateSafety.m) |
 
 ## How to Read These
 
@@ -80,6 +81,16 @@ Detailed commands, conflict recovery, and restoration are in the Mac-only
 scripts/README.md; [the root README](../README.md) summarizes the SSH workflow.
 
 ## ALWG binary debugging (no hardware)
+
+`main_exp.m` enables `testOverrides.global.gateSafetyEnabled=true`. Block ALWG
+validates decoded bytes before output: |Vgate|<=2.5V and at most200us at
+|Vgate|>=0.5V in ANY sliding1ms, including sequence wrap. Both polarities count.
+PulseOnce uses a conservative full-edge bound and >=1ms periods. DC gate
+ReadOnce/IVBinarySearch and the entire GateCheck range must stay below0.5V
+in magnitude. Independent bursts wait1ms at the below-threshold endpoint.
+SampleTransient saves the block check as Results.gateSafety. The policy applies
+to these paths; arbitrary modes/driver commands are not intercepted. It checks
+programmed values, and does not prove the absence of analog overshoot.
 
 `D = Utils.decodeALWG(patternBytes, sequenceBytes, options)` accepts the raw
 ALW/ALS payloads, checks the entire format, and reconstructs programmed linear

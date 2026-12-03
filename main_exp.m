@@ -52,6 +52,13 @@ OUTPUT LOCATION
 
 CHANNEL MAPPING REFERENCE (from comment in this file, Keysight slot map)
   SMU slot - 1->2 , 2->6 , 3->7 , 4->8 , 5->9
+
+GATE EXPOSURE POLICY (reviewed 2026-12-03)
+  This dashboard enables GateSafety for block ALWG, PulseOnce and DC reads.
+  |Vgate|<=2.5V; total time at |Vgate|>=0.5V <=200us in any sliding 1ms.
+  GateCheck uses +/-0.2V (its leakage estimate is now a low-field check).
+  Conditioning pulse spacing and preset widths below preserve this budget.
+  Requested retention windows/counts still come from RetentionAdaptive.
 %}
 
 clear; clc; close all;
@@ -102,6 +109,23 @@ globalCfg.cooldownTime = 1; % Seconds
 % paramter generating codes copied to your clipboard.
 
 testOverrides = struct();
+testOverrides.global.gateSafetyEnabled = true;
+% Keep all target counts; acquire the shortest window in100-frame batches.
+% At12.5MS/s the actual125k-point records need12.5M points per batch;
+% the class default1000 frames exceeds SampleTransient's31.25M-point budget.
+testOverrides.RetentionAdaptive.self = struct( ...
+    batch_counts=[100 10 1],max_batches=[300 30 30]);
+testOverrides.RetentionAdaptive.GateCheck.self = struct( ...
+    V_start=-.2,V_stop=.2,V_step=.1);
+% Each descending pulse reserves at least 370us below threshold; even three
+% complete 30us edge/plateau envelopes in a sliding millisecond total <=90us.
+testOverrides.RetentionAdaptive.SampleTransient.PulseTrainDescVBlock.self = ...
+    struct(desc_t_period=400e-6);
+% SetConductance is reached via every initial/recovery FindSteadyState.
+testOverrides.RetentionAdaptive.FindSteadyState.SetConductance.self = ...
+    struct(t_pulse_reset=50e-6,t_cap=100e-6);
+testOverrides.RetentionAdaptive.FindSteadyState.SetConductance.PulseOnce.self = ...
+    struct(t_pulse=50e-6,t_edge=1e-6,t_period=1e-3);
 
 
 %% RUNNING EXPERIMENTS

@@ -124,6 +124,19 @@ Generate correctly prefixed defaults with
 
 ## Adaptive wide-window retention
 
+The current `main_exp.m` retains the configured retention windows/counts and
+enables `global.gateSafetyEnabled`. It limits GateCheck to +/-0.2V (low-field
+leakage estimate), spaces descending pulses400us apart, and limits the nested
+SetConductance reset/cap to50/100us with1us edges and1ms period. Block ALWG
+checks the serialized waveform's2.5V maximum magnitude and200us exposure in
+every sliding1ms at magnitude>=0.5V, including wrap and both polarities;
+PulseOnce/DC reads have corresponding pre-output guards. Independent bursts
+wait1ms at their below-threshold endpoint. This is a programmed waveform check,
+not a measured overshoot guarantee; see [GateSafety](../+Utils/GateSafety.m).
+The shortest-window batch is100 real frames rather than the class default1000,
+which exceeds the31.25M-point transfer budget at the current4ms base dwell and
+12.5MS/s request. All10000 target frames remain requested; its max_batches is300.
+
 `RetentionAdaptive` uses one fixed `V_base` and sweeps `V_meas_list`. At the
 start of the entire mode run it executes `FindSteadyState` once, saves the
 measured `conductanceRef`, and writes it to the parameter `conductance_ref`.

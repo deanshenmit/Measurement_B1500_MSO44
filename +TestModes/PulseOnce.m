@@ -39,6 +39,9 @@ classdef PulseOnce < TestModes.ActionBaseMode
       - Changing 'direction' alone does NOT push a new param snapshot
         (it's a transient direction marker; voltages are what matter
         for history).
+      - global.gateSafetyEnabled checks both peaks and a conservative full-edge
+        exposure before any command; periods must be >=1ms. Separate calls wait
+        1ms at the zero level left by shutdown(true).
     %}
 
     methods (Static)
@@ -111,7 +114,11 @@ classdef PulseOnce < TestModes.ActionBaseMode
 
     methods (Access = protected)
         function runExp(obj)
-            P = obj.getParam();
+            [P,G] = obj.getParam();
+            if Utils.GateSafety.enabled(G)
+                Utils.GateSafety.pg(P.toStruct());
+                pause(1e-3);
+            end
 
             % Enable ground channels, and SPGU channels
             for channel = [P.Gnd_channels, P.Force_channel]

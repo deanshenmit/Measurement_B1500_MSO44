@@ -40,6 +40,8 @@ classdef PulseTrainDescVBlock < TestModes.PulseGenerator
       sum(vectors)+patterns<=1024, vector<=671.088630ms, entry count<=1048576.
       Plateau is repeated constant data, never repeated trapezoid edges;
       50ns inter-index setup delays are accounted for in the plateau width.
+      global.gateSafetyEnabled validates actual serialized bytes before output,
+      requires below-threshold endpoints, and inserts1ms between separate runs.
     %}
     properties (SetAccess = private)
         CachedALWG
@@ -236,7 +238,11 @@ classdef PulseTrainDescVBlock < TestModes.PulseGenerator
     end
     methods (Access=protected)
         function runExp(obj)
-            P=obj.getParam();
+            [P,G]=obj.getParam();
+            if Utils.GateSafety.enabled(G)
+                obj.CachedALWG.gateSafety=Utils.GateSafety.alwg(obj.CachedALWG);
+                pause(1e-3); % Previous run ended below threshold; isolate bursts.
+            end
             cleanup=onCleanup(@()obj.stopOutput());
             obj.B1500.initialize_SPGU(P.toStruct());
             obj.pattern();

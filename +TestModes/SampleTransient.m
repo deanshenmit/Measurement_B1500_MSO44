@@ -71,6 +71,8 @@ classdef SampleTransient < TestModes.BaseMode
       actualScope.waveformTransfer preserves successful download metadata.
       Automatic post-capture padding is at V_rest; back width/base_time stay fixed.
       Results.triggerSafety saves period, record end and available rearm gap.
+      With global.gateSafetyEnabled, Results.gateSafety archives the validated
+      programmed voltage/exposure report after the block generator completes.
       Results.timeAlignment saves actual first-point offset from meas rise;
       timeVector is already meas-relative, never re-zeroed to its first point.
       min_baseline_points=8: FIXED leading-point count from base start,
@@ -480,6 +482,9 @@ classdef SampleTransient < TestModes.BaseMode
                 actualStart,actualStart+actualDuration,actualDuration,T.sequence_time, ...
                 safety.rearmGap,safety.enforced,.5*actualDuration,slack,setup.holdoffTime);
             obj.Scope.start(); obj.PulseGenerator.run();
+            if isfield(obj.PulseGenerator.CachedALWG,'gateSafety')
+                obj.Results.set(gateSafety=obj.PulseGenerator.CachedALWG.gateSafety);
+            end
             try
                 wait=obj.Scope.waitForAcquisition(P.acquisition_timeout_margin,P.FastFrame_count);
                 obj.Results.set(acquisitionWait=wait);

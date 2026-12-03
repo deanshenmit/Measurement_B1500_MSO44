@@ -16,9 +16,9 @@ classdef RetentionAdaptive < TestModes.BaseMode
       global no_back flag. Last small batch of a multi-frame window retains back.
 
     PARAMETERS (.self; seconds, volts, siemens)
-      V_base=0, V_desc=3, V_meas_list=-.2 (relative to V_base).
-      horizontal_windows=[.0004 .004 .04] requested meas plateau durations.
-      target_counts=[100 30 5], batch_counts=[50 10 1], block_counts=[1 11 101].
+      Current defaults: V_base=0, V_desc=2.5, V_meas_list=.2 (relative to V_base).
+      horizontal_windows=[.0004 .4 400] requested meas plateau durations.
+      target_counts=[10000 10 1], batch_counts=[1000 10 1], block_counts=[10 100 1000].
       These counts and max_batches/max_window_seconds accept a
       scalar or one value per window. base_time=.005, baseline_guard=50us,
       min_baseline_points=8 is now the FIXED leading-point count from base
@@ -90,6 +90,9 @@ classdef RetentionAdaptive < TestModes.BaseMode
       gate, combined (time-mask joins with window provenance), complete.
       Plot uses each trace's actual axis, with <=5000 displayed points/window.
       No instrument execution is needed for compile/select/aggregate tests.
+      main_exp enables global.gateSafetyEnabled and overrides slow DC gate
+      checks, descending spacing and SetConductance widths for the2.5V /
+      200us per sliding1ms policy. See Utils.GateSafety for exact scope.
     %}
     properties
         Steady

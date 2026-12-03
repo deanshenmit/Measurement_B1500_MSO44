@@ -24,6 +24,7 @@ classdef ReadOnce < TestModes.ActionBaseMode
       Read_terms "D"          terminals to measure I from.
       Force_term "D"          terminal sourcing VRead.
       .global S/D             terminal->channel map.
+      .global gateSafetyEnabled: reject DC |Vg_read|>=0.5V before commands.
 
     OUTPUT TREE
       allCurrents   [readSamples x Mr]  per-Read_term current samples (A).
@@ -97,8 +98,11 @@ classdef ReadOnce < TestModes.ActionBaseMode
 
     methods (Access = protected)
         function runExp(obj)
-            P = obj.getParam();
+            [P,G] = obj.getParam();
             isGateOn = P.isDefined('Vg_read') && ~isnan(P.Vg_read);
+            if isGateOn && Utils.GateSafety.enabled(G)
+                Utils.GateSafety.dc(P.Vg_read);
+            end
 
             % Initialize ADC type, integration time, measurement ranges, and filter
             % Handles: AAD, CMM, CN, RI, FL, AIT, AZ

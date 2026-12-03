@@ -21,6 +21,7 @@ classdef IVBinarySearch < TestModes.BaseMode
       loadZ 1e6                     SPGU load impedance.
       Gnd_terms / Read_term / Force_term   terminals.
       .global S/D/G                 channel map.
+      .global gateSafetyEnabled: reject DC |Vg_read|>=0.5V before commands.
 
     OUTPUT TREE
       VSearch    scalar             voltage where ISense ≈ I_target (V).
@@ -96,8 +97,11 @@ classdef IVBinarySearch < TestModes.BaseMode
         function runExp(obj)
             % Run Binary Search
 
-            P = obj.getParam();
+            [P,G] = obj.getParam();
             isGateOn = P.isDefined('Vg_read') && ~isnan(P.Vg_read);
+            if isGateOn && Utils.GateSafety.enabled(G)
+                Utils.GateSafety.dc(P.Vg_read);
+            end
 
             % Initialize SMU channels
             obj.B1500.initialize_SMU([P.Force_channel, ...

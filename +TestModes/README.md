@@ -148,6 +148,13 @@ reference and is saved/used for local frame selection. A supplied positive
 the measured reference replaces it thereafter. The initial reference is not
 remeasured/redefined at each voltage or window.
 
+Its block-based FindSteadyState preparation now resets/reads AUX trigger holdoff
+and FastFrame capacity, then verifies actual acquisition completion and ALL real
+frames before download. A nonempty available-source reply alone was insufficient
+and could lead to downloading missing frames. Acquisition/transfer diagnostics
+are retained; failures never automatically repeat pulses. Legacy pulse paths keep
+their existing wait behavior. The post-SPGU wait budget is acquisition_timeout_margin.
+
 The waveform is deliberately simple:
 
 ```

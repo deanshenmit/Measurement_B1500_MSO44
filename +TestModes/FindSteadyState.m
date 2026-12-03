@@ -33,6 +33,11 @@ classdef FindSteadyState < TestModes.BaseMode
       floor stops before pulses. BBZS feedback/control equations are unchanged.
       .global S/D/Offset_channel/TIA_gain
       .PulseTrainDescV.self          pass-through.
+      Block ALWG only: acquisition_timeout_margin=30s after pulse completion.
+      Reset/read back AUX holdoff and frame capacity before pulses; verify actual
+      stopped acquisition/frame count before downloading. sequence.acquisitionWait,
+      acquisitionSetup/acquisitionFailure and transferFailure retain diagnostics.
+      Missing frames or transfer failures stop once; never re-fire automatically.
 
     OUTPUT TREE
       TIAGain                 V/A.
@@ -83,7 +88,8 @@ classdef FindSteadyState < TestModes.BaseMode
                 conductance_ref = NaN, ... % S
                 error_threshold = 2e-3, ... % V
                 is_resetting = false, ... % if resetting BBZS every run
-                max_steps = 20 ... number of steps allowed maximum
+                max_steps = 20, ... number of steps allowed maximum
+                acquisition_timeout_margin = 30 ... s, after block SPGU completion
             );
             defaults.global = struct( ...
                 S = 6, ...
@@ -120,6 +126,14 @@ classdef FindSteadyState < TestModes.BaseMode
             % RUN Execution loop
             [P, G] = obj.getParam();
             validateattributes(P.min_vertical_scale,{'numeric'},{'scalar','real','finite','positive'});
+            blockMode=isa(obj.PulseGenerator,'TestModes.PulseTrainDescVBlock');
+            if blockMode
+                BP=obj.PulseGenerator.getParam();
+                assert(BP.skip_meas && BP.repeat==P.FastFrame_count, ...
+                    'FindSteadyState:BlockConfig','Conditioning repeats must match requested real frames.');
+                validateattributes(P.acquisition_timeout_margin,{'numeric'}, ...
+                    {'scalar','real','finite','positive'});
+            end
             P.vertical_scale=max(P.vertical_scale,P.min_vertical_scale);
             if ~isnan(P.conductance_ref)
                 validateattributes(P.conductance_ref, {'numeric'}, ...
@@ -168,6 +182,15 @@ classdef FindSteadyState < TestModes.BaseMode
                 obj.Scope.setAcquisitionMode();
                 obj.Scope.configFastFrame(false);
             end
+            if blockMode
+                try
+                    setup=obj.Scope.prepareBlockAcquisition(P.FastFrame_count);
+                    obj.Results.set(acquisitionSetup=setup);
+                catch ME
+                    obj.Results.set(acquisitionSetup=obj.Scope.LastAcquisitionSetup);
+                    rethrow(ME);
+                end
+            end
 
             % Start Measurement
             is_done = false;
@@ -186,23 +209,47 @@ classdef FindSteadyState < TestModes.BaseMode
                 obj.Scope.start();
                 fprintf('Sending pulses under offset current = %E A\n', P.IOffset);
                 obj.PulseGenerator.run();
-                obj.Scope.waitForUnloading();
+                if blockMode
+                    try
+                        wait=obj.Scope.waitForAcquisition(P.acquisition_timeout_margin,P.FastFrame_count);
+                        obj.Results.sequence(idx).acquisitionWait=wait;
+                        fprintf('Steady-state capture verified: %d/%d frames, stopped.\n', ...
+                            wait.actualFrames,P.FastFrame_count);
+                    catch ME
+                        obj.Results.set(acquisitionWait=obj.Scope.LastAcquisitionWait, ...
+                            acquisitionFailure=struct(identifier=ME.identifier,message=ME.message));
+                        rethrow(ME);
+                    end
+                else
+                    obj.Scope.waitForUnloading();
+                end
                 % obj.Scope.waitForTrigger();
                 obj.Scope.stop();
                 
                 % Get waveforms
-                if P.all_frames
-                    waveforms = obj.Scope.getWaveform(P.chIdx, ...
-                        1:P.FastFrame_count);
-                    y_sequence = mean(waveforms.voltageMatrix, 1)';
-                    y_boundary = [min(waveforms.voltageMatrix, [], 1); ...
-                        max(waveforms.voltageMatrix, [], 1)]';
-                else
-                    waveforms = obj.Scope.getWaveform(P.chIdx, ...
-                        P.FastFrame_count);
-                    y_sequence = mean(waveforms.voltageMatrix);
-                    y_boundary = [min(waveforms.voltageMatrix), ...
-                        max(waveforms.voltageMatrix)];
+                try
+                    if P.all_frames
+                        waveforms = obj.Scope.getWaveform(P.chIdx, ...
+                            1:P.FastFrame_count);
+                        y_sequence = mean(waveforms.voltageMatrix, 1)';
+                        y_boundary = [min(waveforms.voltageMatrix, [], 1); ...
+                            max(waveforms.voltageMatrix, [], 1)]';
+                    else
+                        waveforms = obj.Scope.getWaveform(P.chIdx, ...
+                            P.FastFrame_count);
+                        y_sequence = mean(waveforms.voltageMatrix);
+                        y_boundary = [min(waveforms.voltageMatrix), ...
+                            max(waveforms.voltageMatrix)];
+                    end
+                catch ME
+                    obj.Results.set(transferFailure=struct(identifier=ME.identifier,message=ME.message));
+                    if isprop(obj.Scope,'LastWaveformTransfer')
+                        obj.Results.set(waveformTransfer=obj.Scope.LastWaveformTransfer);
+                    end
+                    rethrow(ME);
+                end
+                if blockMode && isfield(obj.PulseGenerator.CachedALWG,'gateSafety')
+                    obj.Results.sequence(idx).gateSafety=obj.PulseGenerator.CachedALWG.gateSafety;
                 end
 
                 obj.Results.sequence(idx).voltageSequence = y_sequence;

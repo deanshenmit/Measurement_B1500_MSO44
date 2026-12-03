@@ -124,6 +124,10 @@ Unless you are specifically debugging instrument behavior, you should never call
 `SampleTransient` uses this for `PulseTrainDescVBlock` before unloading: a
 nonempty `DATa:SOUrce:AVAILable?` response alone does not prove that all new
 frames finished. The legacy `waitForTrigger`/`waitForUnloading` APIs remain.
+Block-based FindSteadyState also uses prepareBlockAcquisition and the explicit
+completion/count check before downloading its real frames. Its saved results
+retain setup, per-iteration wait, and failed-transfer diagnostics; it never
+uses source availability alone as proof of a complete block capture.
 
 
 ### Actual timebase and waveform calibration

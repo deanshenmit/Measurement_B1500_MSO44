@@ -192,9 +192,12 @@ classdef GateCheck < TestModes.BaseMode
                 );
 
             if ~isempty(P.leakage_limit) && ~isnan(P.leakage_limit) && leakage > P.leakage_limit
-                error('GateCheck:DeviceBreakdown', 'Too large gate leakage current at 1V: %.2e A', leakage);
+                error('GateCheck:DeviceBreakdown', ...
+                    'Gate leakage slope %.2e A/V over [%g,%g] V exceeds %.2e A/V.', ...
+                    leakage,min(VgSeq),max(VgSeq),P.leakage_limit);
             else
-                fprintf('Gate leakage current at 1V: %.2e A\n', leakage);
+                fprintf('Gate leakage slope over [%g,%g] V: %.2e A/V\n', ...
+                    min(VgSeq),max(VgSeq),leakage);
             end
 
             obj.updateMonitor();

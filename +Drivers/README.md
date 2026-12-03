@@ -1,0 +1,150 @@
+# +Drivers — Hardware Controllers
+
+This package wraps the physical instruments behind a thin MATLAB API. There are exactly two:
+
+| File | Instrument | Bus | Role |
+| --- | --- | --- | --- |
+| [B1500_Controller.m](B1500_Controller.m) | Keysight B1500A semiconductor parameter analyzer | GPIB0::17::INSTR | SMU + SPGU/ALWG |
+| [MSO44_Controller.m](MSO44_Controller.m) | Tektronix MSO44 mixed-signal oscilloscope | TCPIP0::18.25.5.255::4000 | FastFrame waveform capture |
+
+Both classes are `handle`-typed. They are instantiated **once per experiment** by `Utils.ExpScript` (and never by analysis code) and passed by reference into every TestMode constructor.
+
+## Reading The Driver Code
+
+Both files keep a one-line summary on the first comment line and then a long `%{ ... %}` block-comment payload covering:
+
+- Physical channels, slot map, and connection strings.
+- Constructor / lifecycle (open, configure, shutdown, destructor).
+- Every public method's purpose and arguments.
+- Output struct shapes (especially `B1500.fetchData()` and `MSO44.getWaveform()`).
+- Pitfalls — destructor ramp-down, FastFrame caching, buffer sizes.
+
+Skim just the payload with:
+
+```bash
+bash scripts/read-doc.sh +Drivers/B1500_Controller.m
+bash scripts/read-doc.sh +Drivers/MSO44_Controller.m
+```
+
+For ordinary TestMode authoring, start here and avoid the PDFs. The MATLAB
+driver payload is the compact project contract: what methods exist, what units
+they expect, and what struct shapes they return.
+
+## Vendor Programming PDFs
+
+Two vendor manuals live next to the driver wrappers:
+
+| PDF | Instrument | Use it when |
+| --- | --- | --- |
+| [B1500_doc.pdf](B1500_doc.pdf) | Keysight B1500A/B1505A/B1506A/B1507A Device Analyzer Series Programming Guide, 617 pages | You are changing or debugging low-level B1500 GPIB command strings, SMU/SPGU/ALWG setup, trigger behavior, output parsing, data formats, or B1500 error codes. |
+| [MSO44_doc.pdf](MSO44_doc.pdf) | Tektronix 4/5/6 Series MSO Programmer Manual, 2091 pages, FW 2.8.x+ | You are changing or debugging MSO44 socket/SCPI commands, acquisition state, trigger/vertical/horizontal setup, FastFrame behavior, waveform transfer, binary `CURVe?` parsing, or status/error handling. |
+
+Do not read these PDFs to learn how to call the existing project API. Read them
+only when the compact driver docs are not enough, especially when:
+
+- Adding a new public driver method that sends previously unused instrument commands.
+- Verifying the exact syntax, argument order, units, ranges, or defaults for a command.
+- Debugging an instrument-side error code, timeout, stale acquisition, bad waveform parse, or unexpected measurement format.
+- Checking firmware/vendor behavior that is not obvious from the MATLAB wrapper.
+
+### Token-Saving PDF Workflow
+
+Never dump a whole PDF into context. Use metadata, table-of-contents pages, and
+narrow page extraction:
+
+```bash
+# Check title and page count.
+pdfinfo +Drivers/B1500_doc.pdf
+pdfinfo +Drivers/MSO44_doc.pdf
+
+# Read only the table of contents / front matter.
+pdftotext -f 3 -l 12 +Drivers/B1500_doc.pdf -
+pdftotext -f 3 -l 12 +Drivers/MSO44_doc.pdf -
+
+# Search for a command or topic, then extract only the nearby pages.
+pdftotext +Drivers/B1500_doc.pdf - | rg -n "AIT|FMT|ERR\\?"
+pdftotext +Drivers/MSO44_doc.pdf - | rg -n "CURVe|WFMOutpre|FastFrame"
+
+pdftotext -f <first_page> -l <last_page> +Drivers/B1500_doc.pdf -
+pdftotext -f <first_page> -l <last_page> +Drivers/MSO44_doc.pdf -
+```
+
+If `pdfgrep` is available, prefer it for quick indexed searches:
+
+```bash
+pdfgrep -n "CURVe" +Drivers/MSO44_doc.pdf
+pdfgrep -n "AIT" +Drivers/B1500_doc.pdf
+```
+
+After finding the relevant command, keep only the syntax, argument meanings,
+query/response format, and error notes needed for the code change. Cross-check
+the final implementation against the existing MATLAB wrapper before modifying a
+TestMode.
+
+## Channel / Slot Conventions
+
+The codebase consistently maps channel-number aliases to terminal labels through the `.global` field of each TestMode's `default_param_list`:
+
+```
+.global = struct(S = 7, D = 6, G = 8, ...)   % example
+```
+
+SPGU channels are **1** and **102**; SMU channels run **3..10** (B1500 mainframe slots map: SMU 1→2, 2→6, 3→7, 4→8, 5→9 — see `main_exp.m`). Channel **0** is GNDU.
+
+Unless you are specifically debugging instrument behavior, you should never call these driver methods directly from a script — write a TestMode and let `BaseMode.run()` orchestrate the lifecycle.
+
+### Acquisition completion for long block pulses
+
+`MSO44_Controller.waitForAcquisition(timeoutSeconds, expectedFrames)` polls
+`ACQuire:STATE?` until single-sequence acquisition stops, then verifies
+`ACQuire:NUMFRAMESACQuired?` (FastFrame) or `ACQuire:NUMACq?` (single frame).
+`SampleTransient` uses this for `PulseTrainDescVBlock` before unloading: a
+nonempty `DATa:SOUrce:AVAILable?` response alone does not prove that all new
+frames finished. The legacy `waitForTrigger`/`waitForUnloading` APIs remain.
+
+
+### Actual timebase and waveform calibration
+
+`setHorizontal` additionally returns the requested setup, actual record duration,
+read-back delay center and capture start. `getWaveform` refreshes the instrument
+record length before binary transfer and returns `waveformPreamble` with actual
+length, sample interval/time origin and YMULT/YOFF/YZERO calibration. A cached
+length is not treated as proof of actual transfer size. The adaptive block path
+enables the final acquisition layout before negotiating this timebase and saves
+both negotiated settings and actual transferred axes in its results.
+
+
+`setHorizontal` uses floating-point scale/rate/position/delay with17 significant digits and
+reads actual position when delay is off. The manual permits fractional position
+percentages (NR3); delay mode forces50% and denotes the record center, so a
+requested left edge is converted to center=start+5*actual_scale.
+Analog `getWaveform` time coordinates include `WFMOutpre:PT_OFF?`:
+`time[i]=(i-PT_OFF)*XINCR+XZERO` (zero-based i). XZERO alone is a sub-sample
+trigger offset. The preamble saves `point_offset`, `xzero` and first-sample
+`time_origin`. `waveformTimeAxis` exposes this conversion for offline tests.
+The transfer selects the first requested frame before reading its preamble.
+
+
+### B1500 measurement completion
+
+`executeMeasurement(cmd,qry,timeoutSeconds)` temporarily applies an optional
+wait budget, returns diagnostics and saves LastMeasurementWait; the previous
+VISA timeout is restored on success/error. OPC sends ONE blocking *OPC? and
+requires the exact ASCII1 response (vendor manual printed4-161/162); it does
+not parse character bytes as a Boolean or blindly re-query after a failed read.
+SPST uses numeric status with an explicit deadline when supplied; its legacy
+no-budget behavior remains unbounded across polls, with the normal per-read
+timeout. Failure wraps the original cause as B1500:MeasurementWaitFailed and
+reports command, wait mode, elapsed/budget and last response. It does not queue
+additional diagnostics behind a potentially pending response. IVSweep supplies
+a scan-dependent budget and archives the diagnostics in the error result.
+An optional constructor transport permits offline FakeVisa injection; default
+construction still opens/reset the real instrument as before.
+
+
+`setHorizontal(..., niceValues=true)` is used by adaptive block captures, including
+full PulseParamServo preparation. It rounds requested seconds/div up to1-2-5,
+reads the actual rate, programs an engineering HORizontal:RECOrdlength count
+(Manual mode, vendor printed2-660), then re-queries actual scale/rate/length before
+setting delay. requested.minimum_scale/scale/record_length/nice_values preserve
+the selection. Four-argument legacy calls do not opt into this rounding.

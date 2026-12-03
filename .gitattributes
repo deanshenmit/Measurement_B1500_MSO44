@@ -1,0 +1,8 @@
+# Use stable text line endings on macOS and Windows.
+* text=auto
+*.m text eol=lf
+*.md text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+*.pdf binary
+*.mlx binary

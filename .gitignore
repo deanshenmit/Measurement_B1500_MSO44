@@ -1,0 +1,34 @@
+# GitHub code-only allowlist (root entries).
+/*
+!/+*/
+!/main*.m
+!/README.md
+!/.gitignore
+!/.gitattributes
+
+# Local credentials and runtime outputs, including inside packages.
+.env
+.env.*
+Data/
+DataCache/
+DataCatalog/
+scripts/
+tests/
+*.mat
+*.fig
+*.png
+*.jpg
+*.jpeg
+*.tif
+*.tiff
+*.h5
+*.hdf5
+*.csv
+*.log
+
+# Editor / platform scratch.
+.DS_Store
+._*
+*.asv
+*.m~
+*.autosave

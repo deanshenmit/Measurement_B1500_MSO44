@@ -1,0 +1,599 @@
+classdef RetentionAdaptive < TestModes.BaseMode
+    % Measure wide-window retention using a common initial reference and the existing BBZS back-pulse servo.
+    %{
+    PROTOCOL
+      Start once with FindSteadyState and save the measured conductance_ref.
+      Every window/recovery then SetConductance(ref) -> FindSteadyState, using
+      the actual local G_ss for frame selection (no strict equality to ref).
+      Each shot is ONLY block_counts(w) identical descending blocks -> one
+      base_time at V_base -> meas. No pre pulse or separate warmup stage.
+      batch_counts(w)>1: one back pulse and adaptive V_base end diagnostic; existing
+      PulseParamServo.createFeedback / Utils.BlackBoxZeroSeeker MPC updates
+      V_back between batches from end-at-base residual voltages. The validated
+      controller/constants are unchanged. All initially valid frames count.
+      batch_counts(w)=1: automatically omit back AND encoded return, run one
+      terminal shot, recondition before the next. No long_window_threshold or
+      global no_back flag. Last small batch of a multi-frame window retains back.
+
+    PARAMETERS (.self; seconds, volts, siemens)
+      V_base=0, V_desc=3, V_meas_list=-.2 (relative to V_base).
+      horizontal_windows=[.0004 .004 .04] requested meas plateau durations.
+      target_counts=[100 30 5], batch_counts=[50 10 1], block_counts=[1 11 101].
+      These counts and max_batches/max_window_seconds accept a
+      scalar or one value per window. base_time=.005, baseline_guard=50us,
+      min_baseline_points=8 is now the FIXED leading-point count from base
+      start, allowed past meas rise; retained name for override compatibility.
+      target_record_length=5000 (post-edge density), never raised for base_time.
+      End dwell grows with actual scope sample interval to contain >=that many
+      real post-back points. baseline_guard excludes end-diagnostic edges only.
+      conductance_ref=NaN: optional initial preset only; ALWAYS replaced by
+      initial measured reference, fixed across all voltages/windows afterward.
+      conductance_tolerance_rel=.05 / abs=1uS for per-frame initial selection;
+      baseline_std_max=5uS, baseline_drift_max=5uS for initial/end estimate quality.
+      recovery_tolerance_rel=.2 / abs=5uS: final recovered conductance outside
+      this band immediately triggers preset+FSS before another batch. At servo
+      bounds use the tighter initial acceptance band; invalid end data recover.
+      recover_after_empty=3, max_recoveries=5 are additional failure limits;
+      max_batches=30,max_window_seconds=86400 checked between
+      calls. steady_attempts=3,steady_min_length=30. V_meas_diff=-.2 shapes the
+      auto back start if .PulseParamServo.self.start_point=NaN.
+      Each V_meas first runs the COMPLETE PulseParamServo at the smallest window,
+      then gate_count=20 gate shots, then source windows. Servo paramTarget seeds
+      gate and EVERY source window; subsequent source feedback stays local.
+      Servo uses the original BBZS factory, at most5 full continuation runs;
+      required stable length=max(configured target_length,gate_count,first batch).
+      Failure stops before gate/source and retains preparation.runs diagnostics.
+      gate_count=0 skips gate ONLY; full servo still runs. gate_check obtains VZero.
+      max_attempts is removed (explicit migration error); attempts remains a saved
+      observed shot count, without a separate limit. max_batches bounds collection.
+      .PulseParamServo.self supplies existing start_point/lower_bound/upper_bound,
+      all_frames/error_threshold/max_steps/target_length controller settings.
+      .SampleTransient.PulseTrainDescVBlock.self supplies descending shape,
+      loadZ, t_edge, back_t_pulse; parent owns voltage endpoints/counts/back flag.
+
+    VERTICAL RANGE
+      First source window of EACH V_meas and smallest-window gate use the initial
+      SampleTransient.vertical_scale (default .01V/div). Later source windows
+      use previous-window RAW scope-voltage extrema, including rejected frames,
+      not average current: volts=(currentMatrix+IOffset)*TIA_gain.
+      Select the largest peak/effective_window across prior batches, then
+      required V/div=peak*(new effective meas width / prior effective width)/2.
+      Round UP to1mV/div and verify actual read-back >=required. Extrema target
+      central +/-2 divisions, leaving3 divisions to either vertical boundary.
+      Recheck after horizontal rounding. Source range
+      evidence is not shared across V_meas values or with gate acquisitions.
+      Clipped response frames remain rejected; double the scale floor for the next batch
+      under existing attempt/time limits. Saved batches contain raw extrema,
+      scopeClipped, and verticalSelection with reference/request/read-back.
+
+    TIMEBASE / OUTPUT
+      Instrument-rounded timebase may extend the physical meas pulse; requested
+      window and effective_window plus requestedScope/actualScope/preamble are
+      saved per raw group and batch. Multi-frame shots reserve at least1/2
+      record durations AFTER delayed record end before the next trigger, using
+      automatic uncaptured V_base padding. First-point offset from meas rise is
+      saved in timeAlignment; plots/joins retain this actual meas-relative axis.
+      Repeated groups with different lengths/
+      rates are interpolated onto the first group's REQUESTED response grid,
+      without extrapolation; pointCounts exposes coverage. Source raw data,
+      including rejected frames and end diagnostics, stay under SampleTransient.
+      Initial conductance is a rough leading-level proxy (G_pre), not a strict
+      pre-meas value. Save baseline indices/times/pre-meas count and end dwell/
+      sample count/times, so overlap with meas and end coverage are auditable.
+      Results: conductanceRef, reference, windows (G_ss, meanCurrent,
+      meanDeltaCurrent, pointCounts, attempts, status, batches with initial/end
+      conductance, acceptance reasons, recovery trigger and original MPC outputs),
+      gate, combined (time-mask joins with window provenance), complete.
+      Plot uses each trace's actual axis, with <=5000 displayed points/window.
+      No instrument execution is needed for compile/select/aggregate tests.
+    %}
+    properties
+        Steady
+        Servo
+        Transient
+        Gate
+        CaptureRun = 0
+        InitialBackStart = []
+        InitialVerticalScale = NaN
+    end
+    methods (Static)
+        function D=default_param_list()
+            D.self=struct( ...
+                V_meas_list=-.2, ...
+                V_base=0, ...
+                V_desc=2, ...
+                horizontal_windows=[4e-4 4e-1 4e2], ...
+                target_counts=[1e4 10 1], ...
+                batch_counts=[1e3 10 1], ...
+                block_counts=[10 100 1000], ...
+                target_record_length=5000, ...
+                base_time=4e-3, ...
+                baseline_guard=50e-6, ...
+                min_baseline_points=8, ...
+                conductance_ref=NaN, ...
+                conductance_tolerance_rel=.01, ...
+                conductance_tolerance_abs=1e-6, ...
+                baseline_std_max=50e-6, ...
+                baseline_drift_max=50e-6, ...
+                recovery_tolerance_rel=.05, ...
+                recovery_tolerance_abs=5e-6, ...
+                V_meas_diff=-.0, ...
+                max_batches=30, ...
+                max_window_seconds=20000, ...
+                max_recoveries=5, ...
+                recover_after_empty=3, ...
+                steady_attempts=3, ...
+                steady_min_length=30, ...
+                gate_count=1e4, ...
+                gate_check=true);
+            D.global=struct(S=7,D=6,Offset_channel=8,TIA_gain=1e4);
+            D.FindSteadyState.self=struct(pulseGeneratorMode='PulseTrainDescVBlock', ...
+                conductance_start_point=75e-6,VRead=.02,is_resetting=true, ...
+                FastFrame_count=100,target_length=30);
+            D.FindSteadyState.PulseTrainDescVBlock.self=struct(skip_meas=true, ...
+                repeat=100,trigger_state=1);
+            D.SampleTransient.self=struct(pulseGeneratorMode='PulseTrainDescVBlock', ...
+                all_frames=true,skip_init_shutdown=false,VRead=.02);
+            D.SampleTransient.PulseTrainDescVBlock.self=struct(skip_meas=false, ...
+                base_time=5e-3,repeat=1,trigger_state=1);
+            D.PulseParamServo.self=struct(pulseGeneratorMode='PulseTrainDescVBlock', ...
+                FastFrame_count=100,start_point=NaN,lower_bound=-5,upper_bound=5, ...
+                all_frames=true,error_threshold=5e-3,max_steps=20,target_length=30);
+        end
+
+        function [accepted,Q]=selectFrames(time,current,Gref,Vread,P,cap,yIncr,offset,T)
+            t=time(:); n=size(current,2);
+            initial=TestModes.SampleTransient.initialSampleIndices(t,T,P.min_baseline_points);
+            [g,noise,drift,baseline]=TestModes.RetentionAdaptive.pointStats(t,current,Vread,initial);
+            tol=max(P.conductance_tolerance_abs,P.conductance_tolerance_rel*abs(Gref));
+            use=t>=T.baseline_interval(1) & t<T.plateau_end-T.meas_start;
+            clipped=any(abs((current(use,:)+offset)*P.TIA_gain)>=cap-2*abs(yIncr),1);
+            finite=all(isfinite(current),1);
+            near=abs(g-Gref)<=tol; quiet=noise<=P.baseline_std_max;
+            stable=abs(drift)<=P.baseline_drift_max;
+            accepted=finite & ~clipped & near & quiet & stable;
+            reason=repmat({''},1,n);
+            for k=1:n
+                if ~finite(k), reason{k}='nonfinite';
+                elseif clipped(k), reason{k}='clipped';
+                elseif ~near(k), reason{k}='conductance';
+                elseif ~quiet(k), reason{k}='baseline_noise';
+                elseif ~stable(k), reason{k}='baseline_drift';
+                end
+            end
+            endG=nan(1,n); endStd=endG; endDrift=endG; endValid=false(1,n); tail=[];
+            if T.back_enabled
+                [endG,endStd,endDrift,~,tail]=TestModes.RetentionAdaptive.baseStats( ...
+                    t,current,Vread,T.tail_interval,P);
+                endClipped=any(abs((current(tail,:)+offset)*P.TIA_gain)>=cap-2*abs(yIncr),1);
+                endValid=numel(tail)>=P.min_baseline_points & isfinite(endG) & endStd<=P.baseline_std_max & ...
+                    abs(endDrift)<=P.baseline_drift_max & ~endClipped;
+            end
+            Q=struct(G_pre=g,baselineStd=noise,baselineDrift=drift,baselineCurrent=baseline, ...
+                accepted=accepted,reason={reason},tolerance=tol,G_end=endG, ...
+                endStd=endStd,endDrift=endDrift,endValid=endValid, ...
+                baselineSampleIndices=initial,baselineSampleTimes=t(initial), ...
+                baselineBeforeMeasCount=nnz(t(initial)<0), ...
+                endSampleCount=numel(tail),endSampleTimes=t(tail));
+        end
+
+        function [g,noise,drift,baseline,indices]=baseStats(t,current,read,interval,P)
+            % End recovery must use actual post-back points, never earlier response.
+            indices=find(t>=interval(1)+P.baseline_guard & t<=interval(2)-P.baseline_guard);
+            [g,noise,drift,baseline]=TestModes.RetentionAdaptive.pointStats(t,current,read,indices);
+        end
+
+        function [g,noise,drift,baseline]=pointStats(t,current,read,indices)
+            assert(isfinite(read) && read~=0,'RetentionAdaptive:ReadVoltage','Nonzero VRead required.');
+            if isempty(indices)
+                g=nan(1,size(current,2)); noise=g; drift=g; baseline=g; return;
+            end
+            b=current(indices,:); x=t(indices); x=x-mean(x);
+            baseline=mean(b,1); g=baseline/read; noise=std(b,0,1)/abs(read);
+            if numel(indices)>1
+                drift=(x.'*(b-baseline))/sum(x.^2)*(max(x)-min(x))/read;
+            else
+                drift=zeros(size(g));
+            end
+        end
+
+        function value=atWindow(list,index,n,name)
+            assert(isvector(list) && (isscalar(list)||numel(list)==n), ...
+                'RetentionAdaptive:WindowParameter','%s must be scalar or match windows.',name);
+            value=list(min(index,numel(list)));
+        end
+
+        function [total,delta,counts]=accumulate(grid,t,current,baseline,total,delta,counts)
+            % Only interpolate within actual coverage. No zero padding/extrapolation.
+            if isempty(current), return; end
+            sample=interp1(t(:),current,grid(:),'linear',NaN);
+            relative=sample-baseline; valid=isfinite(sample);
+            sample(~valid)=0; relative(~valid)=0;
+            total=total+sum(sample,2); delta=delta+sum(relative,2);
+            counts=counts+sum(valid,2);
+        end
+    end
+    methods
+        function obj=RetentionAdaptive(b15,scope,overrides,pathArray,logger)
+            if nargin<5, logger=[]; end
+            if nargin<4, pathArray={}; end
+            if nargin<3, overrides=struct(); end
+            obj@TestModes.BaseMode(b15,scope,overrides,pathArray,logger);
+            obj.Steady=TestModes.FindSteadyState(b15,scope,obj.Params,obj.getFullPath(),logger);
+            obj.Transient=TestModes.SampleTransient(b15,scope,obj.Params,obj.getFullPath(),logger);
+            obj.Transient.NoFig=true;
+            obj.Servo=TestModes.PulseParamServo(b15,scope,obj.Params,obj.getFullPath(),logger);
+            obj.Servo.NoFig=true;
+            obj.Gate=TestModes.GateCheck(b15,scope,obj.Params,obj.getFullPath(),logger);
+        end
+    end
+    methods (Access=protected)
+        function runExp(obj)
+            P=obj.getParam(); obj.validateConfig(P);
+            if isnan(obj.InitialVerticalScale)
+                transientParam=obj.Transient.getParam();
+                obj.InitialVerticalScale=transientParam.vertical_scale;
+            end
+            obj.Results.set(windows=struct([]),gate=struct([]),preparation=struct([]),combined=struct([]),complete=false);
+            cleanup=onCleanup(@()obj.stopHardware());
+            if P.gate_check
+                obj.Gate.run(); obj.Transient.update_parameter(VZero=obj.Gate.Results.VZero);
+            end
+            if isempty(obj.InitialBackStart)
+                S=obj.getParam('PulseParamServo'); obj.InitialBackStart=S.start_point;
+            end
+            initialPreset=P.conductance_ref;
+            [ref,read]=obj.findSteady(1,initialPreset);
+            P.set(conductance_ref=ref);
+            obj.Results.set(conductanceRef=ref,reference=struct(conductance=ref,VRead=read, ...
+                initialPreset=initialPreset,steadyResult=obj.Steady.Results.toStruct()));
+            obj.pushParamSnapshot(); obj.saveData();
+            for vi=1:numel(P.V_meas_list)
+                if vi==1, gss=ref; else, [gss,read]=obj.findSteady(1,P.conductance_ref); end
+                back=obj.prepareBack(vi,gss,read);
+                if P.gate_count>0
+                    gate=obj.collectGate(vi,back);
+                    if isempty(obj.Results.gate), obj.Results.gate=gate;
+                    else, obj.Results.gate(end+1)=gate; end
+                    obj.saveData();
+                end
+                for wi=1:numel(P.horizontal_windows)
+                    record=obj.collectWindow(vi,wi,back);
+                    obj.updateMonitor(); obj.saveData();
+                    if ~strcmp(record.status,'complete'), return; end
+                end
+            end
+            obj.Results.combined=obj.combineWindows(); obj.Results.complete=true;
+            obj.updateMonitor(); obj.saveMonitor(); obj.saveData();
+        end
+    end
+    methods (Access=private)
+        function record=collectWindow(obj,vi,wi,back)
+            [P,G]=obj.getParam(); n=numel(P.horizontal_windows);
+            target=obj.atWindow(P.target_counts,wi,n,'target_counts');
+            batch=obj.atWindow(P.batch_counts,wi,n,'batch_counts'); backEnabled=batch>1;
+            maxB=obj.atWindow(P.max_batches,wi,n,'max_batches');
+            maxT=obj.atWindow(P.max_window_seconds,wi,n,'max_window_seconds');
+            record=struct(VIndex=vi,windowIndex=wi,V_meas=P.V_meas_list(vi), ...
+                window=P.horizontal_windows(wi),conductanceRef=P.conductance_ref,G_ss=[], ...
+                backEnabled=backEnabled,initialVBack=back,acceptedCount=0,attempts=0,recoveries=0, ...
+                status='collecting',timeVector=[],meanCurrent=[],meanDeltaCurrent=[], ...
+                pointCounts=[],actualWindows=[],batches=struct([]));
+            slot=numel(obj.Results.windows)+1;
+            if isempty(obj.Results.windows), obj.Results.windows=record;
+            else, obj.Results.windows(slot)=record; end
+            total=[]; delta=[]; points=[]; emptyBatches=0; needSteady=true; scaleFloor=0;
+            started=tic; seeker=[];
+            for bi=1:maxB
+                if toc(started)>=maxT, break; end
+                if needSteady
+                    [gss,read]=obj.findSteady(wi,P.conductance_ref);
+                    record.G_ss(end+1)=gss; needSteady=false;
+                    if backEnabled, seeker=obj.newFeedback(back); end
+                end
+                if toc(started)>=maxT, break; end
+                count=min(batch,target-record.acceptedCount);
+                obj.configureTransient(vi,wi,count,gss,read,'source',back,backEnabled);
+                if scaleFloor>0
+                    TP=obj.Transient.getParam();
+                    obj.Transient.update_parameter(vertical_scale=max(TP.vertical_scale,scaleFloor));
+                end
+                planned=obj.Transient.PulseGenerator.CachedALWG.Timing.total_time;
+                if toc(started)+planned>maxT, break; end
+                obj.Transient.run(); obj.CaptureRun=obj.CaptureRun+1;
+                R=obj.Transient.Results; PP=obj.Transient.getParam(); T=R.waveformTiming;
+                q=P.toStruct(); q.TIA_gain=G.TIA_gain;
+                [ok,Q]=obj.selectFrames(R.timeVector,R.currentMatrix,gss,PP.VRead,q, ...
+                    R.voltageCap,R.currentIncr*G.TIA_gain,PP.IOffset,T);
+                if isempty(total)
+                    keep=R.timeVector>=T.baseline_interval(1) & ...
+                        R.timeVector<record.window+(T.plateau_start-T.meas_start);
+                    record.timeVector=R.timeVector(keep);
+                    total=zeros(nnz(keep),1); delta=total; points=total;
+                end
+                source=R.timeVector<T.plateau_end-T.meas_start;
+                [total,delta,points]=obj.accumulate(record.timeVector,R.timeVector(source), ...
+                    R.currentMatrix(source,ok),Q.baselineCurrent(ok),total,delta,points);
+                record.acceptedCount=record.acceptedCount+nnz(ok); record.attempts=record.attempts+count;
+                record.pointCounts=points;
+                if record.acceptedCount>0
+                    record.meanCurrent=total./points; record.meanDeltaCurrent=delta./points;
+                end
+                record.actualWindows(end+1)=R.effective_window;
+                Q.V_back=back; Q.G_ref=gss; Q.childRun=obj.CaptureRun;
+                Q.elapsedSeconds=toc(started); Q.requestedScope=R.requestedScope;
+                Q.actualScope=R.actualScope; Q.effective_window=R.effective_window;
+                Q.timeAlignment=R.timeAlignment; Q.triggerSafety=R.triggerSafety;
+                Q.endBaseTime=T.end_base_time;
+                % currentMatrix has the SMU offset removed; reconstruct scope volts.
+                volts=(R.currentMatrix+PP.IOffset)*G.TIA_gain;
+                finiteVolts=volts(isfinite(volts));
+                Q.scopeVoltageMin=NaN; Q.scopeVoltageMax=NaN;
+                if ~isempty(finiteVolts)
+                    Q.scopeVoltageMin=min(finiteVolts); Q.scopeVoltageMax=max(finiteVolts);
+                end
+                Q.verticalSelection=R.verticalSelection;
+                Q.scopeClipped=any(abs(finiteVolts)>=R.voltageCap-2*R.currentIncr*G.TIA_gain);
+                if Q.scopeClipped
+                    scaleFloor=max(scaleFloor,2*R.actualScope.vertical_scale);
+                end
+                Q.VRead=PP.VRead; Q.backEnabled=backEnabled;
+                Q.parameterNext=back; Q.predictedSequence=[]; Q.maxLength=NaN; Q.servoDone=false;
+                if backEnabled && any(Q.endValid)
+                    y=(Q.G_end(Q.endValid)-gss)*PP.VRead*G.TIA_gain;
+                    S=obj.getParam('PulseParamServo');
+                    if ~S.all_frames, y=y(end); end
+                    [next,done,~,prediction,length]=seeker.step(y(:),R.voltageCap);
+                    Q.parameterNext=next; Q.predictedSequence=prediction;
+                    Q.maxLength=length; Q.servoDone=done;
+                    if done && seeker.Iteration>=seeker.MaxSteps, seeker.refresh_step_limit(); end
+                end
+                if any(ok), emptyBatches=0; else, emptyBatches=emptyBatches+1; end
+                recovery='';
+                if backEnabled
+                    tolerance=max(P.recovery_tolerance_abs,P.recovery_tolerance_rel*abs(gss));
+                    S=obj.getParam('PulseParamServo');
+                    atBound=abs(back-S.lower_bound)<1e-6 || abs(back-S.upper_bound)<1e-6;
+                    if atBound, tolerance=min(tolerance,Q.tolerance); end
+                    if ~Q.endValid(end), recovery='end_invalid';
+                    elseif abs(Q.G_end(end)-gss)>tolerance, recovery='end_conductance';
+                    end
+                end
+                if isempty(recovery) && emptyBatches>=P.recover_after_empty, recovery='empty_batches'; end
+                Q.recoveryReason=recovery;
+                R.set(accepted=ok,frameQuality=Q,conductanceRef=P.conductance_ref,G_ref=gss);
+                if isempty(record.batches), record.batches=Q; else, record.batches(end+1)=Q; end
+                obj.Results.windows(slot)=record;
+                obj.pushParamSnapshot(); obj.saveData(); obj.updateMonitor();
+                if record.acceptedCount>=target, record.status='complete'; break; end
+                back=Q.parameterNext;
+                if ~isempty(recovery)
+                    if record.recoveries>=P.max_recoveries, break; end
+                    record.recoveries=record.recoveries+1; needSteady=true; emptyBatches=0;
+                elseif ~backEnabled
+                    needSteady=true;
+                end
+            end
+            if ~strcmp(record.status,'complete'), record.status='limit_reached'; end
+            obj.Results.windows(slot)=record;
+        end
+
+        function [gss,read]=findSteady(obj,wi,ref)
+            P=obj.getParam(); B=obj.Transient.PulseGenerator.getParam();
+            blocks=obj.atWindow(P.block_counts,wi,numel(P.horizontal_windows),'block_counts');
+            obj.Steady.PulseGenerator.update_parameter(desc_V_up_start=P.V_base+P.V_desc, ...
+                desc_V_dn_start=P.V_base-P.V_desc,V_rest=P.V_base,desc_V_step=B.desc_V_step, ...
+                desc_t_pulse=B.desc_t_pulse,desc_t_edge=B.desc_t_edge, ...
+                desc_t_period=B.desc_t_period,desc_t_delay=B.desc_t_delay, ...
+                block_repeat=blocks,base_time=P.base_time,loadZ=B.loadZ,skip_meas=true);
+            obj.Steady.update_parameter(conductance_ref=ref,target_length=P.steady_min_length,is_resetting=true);
+            for k=1:P.steady_attempts
+                obj.Steady.run(); R=obj.Steady.Results;
+                if isfinite(R.conductance) && R.conductance>0 && R.maxLength>=P.steady_min_length
+                    gss=R.conductance; SP=obj.Steady.getParam(); read=SP.VRead; return;
+                end
+            end
+            error('RetentionAdaptive:SteadyState','No stable positive conductance established.');
+        end
+
+        function configureTransient(obj,vi,wi,count,gss,read,mode,back,enabled)
+            P=obj.getParam(); win=P.horizontal_windows(wi);
+            blocks=obj.atWindow(P.block_counts,wi,numel(P.horizontal_windows),'block_counts');
+            rate=P.target_record_length/win;
+            peak=NaN; referenceWindow=NaN; scale=obj.InitialVerticalScale;
+            if strcmp(mode,'source') && wi>1
+                W=obj.Results.windows;
+                prior=W([W.VIndex]==vi & [W.windowIndex]==wi-1);
+                assert(isscalar(prior) && ~isempty(prior.batches), ...
+                    'RetentionAdaptive:VerticalReference','Previous source window has no range evidence.');
+                B=prior.batches;
+                peaks=max(abs([B.scopeVoltageMin]),abs([B.scopeVoltageMax]));
+                widths=[B.effective_window];
+                slopes=peaks./widths;
+                slopes(~isfinite(slopes) | widths<=0)=-Inf;
+                [slope,index]=max(slopes);
+                assert(isfinite(slope),'RetentionAdaptive:VerticalReference','No finite previous-window voltage extrema.');
+                peak=peaks(index); referenceWindow=widths(index);
+                scale=peak*(win/referenceWindow)/2;
+            end
+            if abs(gss*read)>=1e-4, read=sign(read)*.9e-4/gss; end
+            obj.Transient.update_parameter(mode=mode,conductance=gss,VRead=read, ...
+                FastFrame_count=count,all_frames=true,sample_rate=rate, ...
+                vertical_scale=max(1e-3,scale),vertical_reference_peak=peak, ...
+                vertical_reference_window=referenceWindow, ...
+                min_baseline_points=P.min_baseline_points,baseline_guard=P.baseline_guard,skip_init_shutdown=false);
+            obj.Transient.PulseGenerator.update_parameter(V_rest=P.V_base, ...
+                desc_V_up_start=P.V_base+P.V_desc,desc_V_dn_start=P.V_base-P.V_desc, ...
+                V_meas=P.V_base+P.V_meas_list(vi),V_back=back,meas_t_pulse=win, ...
+                base_time=P.base_time,end_base_time=NaN,block_repeat=blocks,back_enabled=enabled, ...
+                repeat=count,skip_meas=false,trigger_state=1,capture_margin=10e-6);
+        end
+
+        function back=prepareBack(obj,vi,gss,read)
+            % Full original mode/controller, bounded continuation as in legacy retention.
+            P=obj.getParam(); B=obj.Transient.PulseGenerator.getParam();
+            S=obj.Servo.getParam(); batch=obj.atWindow(P.batch_counts,1,numel(P.horizontal_windows),'batch_counts');
+            required=max([S.target_length,P.gate_count,batch]);
+            obj.Servo.update_parameter(conductance=gss,VRead=read,field_name='V_back', ...
+                sample_rate=max(1.5625,P.target_record_length/P.horizontal_windows(1)), ...
+                start_point=obj.initialBack(P.V_meas_list(vi)),target_length=required,is_resetting=false);
+            obj.Servo.PulseGenerator.update_parameter(V_rest=P.V_base, ...
+                desc_V_up_start=P.V_base+P.V_desc,desc_V_dn_start=P.V_base-P.V_desc, ...
+                desc_V_step=B.desc_V_step,desc_t_pulse=B.desc_t_pulse,desc_t_edge=B.desc_t_edge, ...
+                desc_t_period=B.desc_t_period,desc_t_delay=B.desc_t_delay,loadZ=B.loadZ, ...
+                V_meas=P.V_base+P.V_meas_list(vi),base_time=P.base_time, ...
+                block_repeat=obj.atWindow(P.block_counts,1,numel(P.horizontal_windows),'block_counts'), ...
+                back_t_pulse=B.back_t_pulse,t_edge=B.t_edge,back_enabled=true, ...
+                repeat=S.FastFrame_count,skip_meas=false,trigger_state=1);
+            entry=struct(VIndex=vi,V_meas=P.V_meas_list(vi),window=P.horizontal_windows(1), ...
+                G_ss=gss,requiredLength=required,V_back=NaN,complete=false,runs={{}});
+            slot=numel(obj.Results.preparation)+1;
+            if isempty(obj.Results.preparation), obj.Results.preparation=entry;
+            else, obj.Results.preparation(slot)=entry; end
+            obj.Servo.initialize_BBZS();
+            for attempt=1:5
+                obj.Servo.PulseGenerator.update_parameter(meas_t_pulse=P.horizontal_windows(1), ...
+                    capture_margin=10e-6,end_base_time=NaN);
+                obj.Servo.run(); R=obj.Servo.Results;
+                entry.runs{end+1}=R.toStruct(); entry.V_back=R.paramTarget;
+                entry.complete=isfinite(R.paramTarget) && R.paramTarget>=S.lower_bound && ...
+                    R.paramTarget<=S.upper_bound && R.maxLength>=required;
+                obj.Results.preparation(slot)=entry; obj.saveData();
+                if entry.complete, back=R.paramTarget; return; end
+            end
+            error('RetentionAdaptive:Servo','Smallest-window V_back servo did not reach required stable length.');
+        end
+
+        function back=initialBack(obj,voltage)
+            P=obj.getParam(); S=obj.getParam('PulseParamServo'); back=obj.InitialBackStart;
+            if isnan(back), back=P.V_base-voltage+P.V_meas_diff*sign(voltage); end
+            back=max(S.lower_bound,min(S.upper_bound,back));
+        end
+
+        function seeker=newFeedback(obj,start)
+            S=obj.getParam('PulseParamServo'); cfg=S.toStruct(); cfg.start_point=start;
+            seeker=TestModes.PulseParamServo.createFeedback(cfg);
+        end
+
+        function gate=collectGate(obj,vi,back)
+            P=obj.getParam(); n=numel(P.horizontal_windows);
+            batch=obj.atWindow(P.batch_counts,1,n,'batch_counts'); enabled=batch>1;
+            remaining=P.gate_count; total=[]; delta=[]; points=[]; grid=[]; groups={};
+            while remaining>0
+                [gss,read]=obj.findSteady(1,P.conductance_ref);
+                count=min(batch,remaining);
+                obj.configureTransient(vi,1,count,gss,read,'gate',back,enabled);
+                obj.Transient.run(); obj.CaptureRun=obj.CaptureRun+1; R=obj.Transient.Results;
+                keep=R.timeVector>=0 & R.timeVector<P.horizontal_windows(1)+ ...
+                    R.waveformTiming.plateau_start-R.waveformTiming.meas_start;
+                if isempty(grid)
+                    grid=R.timeVector(keep); total=zeros(size(grid)); delta=total; points=total;
+                end
+                source=R.timeVector<R.waveformTiming.plateau_end-R.waveformTiming.meas_start;
+                [total,delta,points]=obj.accumulate(grid,R.timeVector(source), ...
+                    R.currentMatrix(source,:),zeros(1,count),total,delta,points);
+                groups{end+1}=struct(childRun=obj.CaptureRun,requestedScope=R.requestedScope, ...
+                    actualScope=R.actualScope,effective_window=R.effective_window, ...
+                    verticalSelection=R.verticalSelection,timeAlignment=R.timeAlignment, ...
+                    triggerSafety=R.triggerSafety); %#ok<AGROW>
+                remaining=remaining-count; obj.saveData();
+            end
+            gate=struct(VIndex=vi,V_meas=P.V_meas_list(vi),window=P.horizontal_windows(1),V_back=back, ...
+                timeVector=grid,meanCurrent=total./points,pointCounts=points,count=P.gate_count,captures={groups});
+        end
+
+        function combined=combineWindows(obj)
+            P=obj.getParam(); W=obj.Results.windows; combined=struct([]);
+            for vi=1:numel(P.V_meas_list)
+                t=[]; y=[]; origin=[]; counts=[];
+                for k=find([W.VIndex]==vi)
+                    if W(k).acceptedCount==0, continue; end
+                    keep=W(k).timeVector>=0 & isfinite(W(k).meanDeltaCurrent);
+                    if ~isempty(t), keep=keep & W(k).timeVector>t(end); end
+                    t=[t;W(k).timeVector(keep)]; y=[y;W(k).meanDeltaCurrent(keep)]; %#ok<AGROW>
+                    counts=[counts;W(k).pointCounts(keep)]; %#ok<AGROW>
+                    origin=[origin;repmat(W(k).windowIndex,nnz(keep),1)]; %#ok<AGROW>
+                end
+                entry=struct(V_meas=P.V_meas_list(vi),timeVector=t,meanDeltaCurrent=y, ...
+                    windowIndex=origin,pointCounts=counts);
+                if isempty(combined), combined=entry; else, combined(end+1)=entry; end %#ok<AGROW>
+            end
+        end
+
+        function validateConfig(obj,P)
+            assert(isa(obj.Transient.PulseGenerator,'TestModes.PulseTrainDescVBlock') && ...
+                isa(obj.Steady.PulseGenerator,'TestModes.PulseTrainDescVBlock') && ...
+                isa(obj.Servo.PulseGenerator,'TestModes.PulseTrainDescVBlock'), ...
+                'RetentionAdaptive:Generator','Steady, servo and transient children must use PulseTrainDescVBlock.');
+            for key={'warmup_counts','baseline_time','long_window_threshold','feedback_gain', ...
+                    'feedback_max_step','back_bounds','V_back_start','max_attempts'}
+                assert(~isprop(P,key{1}),'RetentionAdaptive:RemovedParameter', ...
+                    'Removed %s: use block_counts/base_time/batch_counts and PulseParamServo settings.',key{1});
+            end
+            validateattributes(P.horizontal_windows,{'numeric'},{'vector','finite','positive','increasing'});
+            validateattributes(P.V_meas_list,{'numeric'},{'vector','real','finite','nonempty'});
+            validateattributes(P.base_time,{'numeric'},{'scalar','real','finite','positive'});
+            validateattributes(P.baseline_guard,{'numeric'},{'scalar','real','finite','nonnegative'});
+            validateattributes(P.target_record_length,{'numeric'},{'scalar','real','finite','positive'});
+            for key={'target_counts','batch_counts','block_counts','max_batches','max_window_seconds'}
+                for wi=1:numel(P.horizontal_windows)
+                    v=obj.atWindow(P.(key{1}),wi,numel(P.horizontal_windows),key{1});
+                    validateattributes(v,{'numeric'},{'scalar','real','finite','positive'});
+                    if ~strcmp(key{1},'max_window_seconds')
+                        assert(v==fix(v),'RetentionAdaptive:Count','Counts must be integers.');
+                    end
+                end
+            end
+            for key={'conductance_tolerance_rel','conductance_tolerance_abs', ...
+                    'baseline_std_max','baseline_drift_max','recovery_tolerance_rel','recovery_tolerance_abs'}
+                validateattributes(P.(key{1}),{'numeric'},{'scalar','real','finite','nonnegative'});
+            end
+            validateattributes(P.min_baseline_points,{'numeric'},{'scalar','integer','positive'});
+            validateattributes(P.gate_count,{'numeric'},{'scalar','integer','nonnegative'});
+            validateattributes(P.steady_attempts,{'numeric'},{'scalar','integer','positive'});
+            validateattributes(P.max_recoveries,{'numeric'},{'scalar','integer','nonnegative'});
+            validateattributes(P.recover_after_empty,{'numeric'},{'scalar','integer','positive'});
+            S=obj.getParam('PulseParamServo');
+            assert(isfinite(S.lower_bound) && isfinite(S.upper_bound) && S.lower_bound<S.upper_bound, ...
+                'RetentionAdaptive:Bounds','Invalid original servo bounds.');
+        end
+
+        function stopHardware(obj)
+            try
+                obj.Scope.stop();
+            catch
+            end
+            try
+                obj.B1500.shutdown();
+            catch
+            end
+            [~,G]=obj.getParam();
+            try
+                obj.B1500.smooth_zero(20,[G.Offset_channel G.D]);
+            catch
+            end
+            try
+                obj.B1500.shutdown(true);
+            catch
+            end
+        end
+    end
+    methods (Static)
+        function plotResults(ax,R)
+            if ~isfield(R,'windows'), return; end
+            hold(ax,'on');
+            for k=1:numel(R.windows)
+                W=R.windows(k); if isempty(W.meanDeltaCurrent), continue; end
+                keep=find(W.timeVector>0 & isfinite(W.meanDeltaCurrent));
+                if isempty(keep), continue; end
+                keep=keep(unique(round(linspace(1,numel(keep),min(5000,numel(keep))))));
+                semilogx(ax,W.timeVector(keep),W.meanDeltaCurrent(keep),'DisplayName', ...
+                    sprintf('V=%.3g, request=%.3gs, actual=[%.3g,%.3g]s, n=%d (%s)', ...
+                    W.V_meas,W.window,min(W.actualWindows),max(W.actualWindows),W.acceptedCount,W.status));
+            end
+            set(ax,'XScale','log'); xlabel(ax,'Time since meas rise [s]');
+            ylabel(ax,'Initial-level-subtracted source current [A]');
+            legend(ax,'show'); grid(ax,'on'); hold(ax,'off');
+        end
+    end
+end

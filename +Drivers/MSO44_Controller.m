@@ -62,7 +62,11 @@ classdef MSO44_Controller < handle
         - FastFrame: one CURVe? per distinct requested frame (including summary).
                      Reads stored acquisitions only; never re-arms the scope.
       Each query uses a temporary >=120s read timeout, checks the IEEE definite
-      block header against 2*recLen, reads payload in <=1MiB pieces, then LF/CRLF.
+      block header against 2*recLen, reads payload in <=16KiB pieces, then LF/CRLF.
+      Payload/terminator reads use at most10s each within the >=120s frame budget;
+      positive partial reads continue without another query. This avoids consuming
+      the entire frame budget in one stalled large VISA read. Empty/failed reads
+      still abort; no CURVe retry or acquisition repeat is issued.
       A short/malformed reply fails once with frame/phase/byte diagnostics;
       no blind flush/re-query or partial-frame acceptance. Timeout is restored.
       VISA timeout requests use whole seconds and change only when needed;
@@ -643,7 +647,8 @@ classdef MSO44_Controller < handle
                     y_offset=yoff,y_zero=yzero);
                 results(wfmIdx).waveformTransfer=struct(frame_indices=frameIndices, ...
                     query_count=numel(distinctFrames),bytes_per_frame=2*recLen, ...
-                    read_chunk_bytes=1024*1024,timeout_seconds=obj.LastWaveformTransfer.timeoutSeconds);
+                    read_chunk_bytes=16384,read_timeout_seconds=10, ...
+                    timeout_seconds=obj.LastWaveformTransfer.timeoutSeconds);
 
             end
             
@@ -761,7 +766,7 @@ classdef MSO44_Controller < handle
             obj.LastWaveformTransfer=struct(channel=channel,frame=frame, ...
                 recordLength=recLen,expectedBytes=2*recLen,declaredBytes=NaN, ...
                 receivedBytes=0,phase='header',timeoutSeconds=timeout, ...
-                elapsedSeconds=0,complete=false);
+                elapsedSeconds=0,readChunkBytes=16384,chunkTimeoutSeconds=10,complete=false);
             try
                 writeline(obj.VisaObj,'CURVe?');
                 header=obj.readWaveformBytes(2,clock);
@@ -814,10 +819,13 @@ classdef MSO44_Controller < handle
                 % check elapsed time after the read as well. A blocking read
                 % may overrun the budget by <1s due to this coarse ceiling.
                 readTimeout=ceil(remaining);
+                if ~strcmp(obj.LastWaveformTransfer.phase,'header')
+                    readTimeout=min(readTimeout,obj.LastWaveformTransfer.chunkTimeoutSeconds);
+                end
                 if obj.VisaObj.Timeout~=readTimeout
                     obj.VisaObj.Timeout=readTimeout;
                 end
-                requested=min(count-received,1024*1024);
+                requested=min(count-received,obj.LastWaveformTransfer.readChunkBytes);
                 part=read(obj.VisaObj,requested,'uint8');
                 n=numel(part);
                 assert(n>0 && n<=requested,'MSO44:BinaryIncomplete', ...

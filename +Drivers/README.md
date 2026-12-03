@@ -225,7 +225,7 @@ captures, each response contains250kB rather than queuing a25MB batch.
 
 The driver reasserts signed little-endian encoding and two-byte width, validates
 the definite-length IEEE block header against exactly2*actual_record_length,
-reads numeric uint8 payload in at most1MiB pieces (embedded LF is ordinary data),
+reads numeric uint8 payload in at most16KiB pieces (embedded LF is ordinary data),
 checks the final LF/CRLF, then converts a complete payload to int16. The temporary
 per-frame response budget is ceil(max(previous VISA timeout,120s)); the original
 timeout is restored on all exits. During reads, remaining timeout is rounded UP
@@ -233,6 +233,14 @@ to whole seconds and assigned only when it changes. Passing fractional values
 such as119.9994 repeatedly causes VISA quantization warnings on the Windows
 driver. Elapsed time is checked before AND after each read; a blocking call may
 overrun the budget by less than1s, and an expired response is rejected.
+Payload/terminator calls have a separate10s maximum read timeout within that
+overall budget. A positive short read is appended and the SAME response is read
+again, without another CURVe?/flush. Empty reads still abort. This prevents a
+single stalled250kB read from consuming all120s before partial bytes can be used.
+On the bench, frame10 stalled after135168/250000 bytes with a large request;
+16KiB/10s reads recovered that stored frame and completed102 stored-frame reads
+without any new acquisition, including one positive short read. This establishes
+a tested workaround, not a claim about the underlying VISA/firmware cause.
 The manual's CURVe? note (printed2-456) warns that asynchronous transfers
 can take seconds and that another command can interrupt a pending response.
 This replaces the old5s readbinblock loop and its blind flush/re-query retries.

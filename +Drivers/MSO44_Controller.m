@@ -1,5 +1,5 @@
 classdef MSO44_Controller < handle
-    % MSO44_Controller: VISA-over-Ethernet driver for the Tektronix MSO44 oscilloscope.
+    % MSO44_Controller: SCPI-over-TCP driver for the Tektronix MSO44 oscilloscope.
     %{
     PHYSICAL INSTRUMENT
       Tektronix MSO44 mixed-signal oscilloscope at TCPIP0::18.25.5.255::4000.
@@ -8,9 +8,14 @@ classdef MSO44_Controller < handle
       held in scope RAM and then bulk-downloaded.
 
     LIFECYCLE
-      ctor              visadev() open, ByteOrder=little-endian,
-                         Timeout=5s, InputBufferSize=100MB, terminator LF.
+      ctor([transport, preserveData]) uses native tcpclient by default,
+                         ByteOrder=little-endian,
+                         Timeout=5s, terminator LF. Optional InputBufferSize
+                         is set to100MB only when an injected transport has it.
                          *CLS, CLEAR, HEADer OFF, DATa:ENCdg SRIBinary.
+                         preserveData=true omits *CLS/CLEAR, preserving existing
+                         acquisitions for read-only download diagnostics. Default
+                         false keeps normal experiment initialization unchanged.
       setVertical(ch, scale, offset, position, coupling, bandwidth)
                          CH<n> SCAle, OFFSet, POSition, COUPling, then
                          BANdwidth:GLOBal. Returns the read-back scale.
@@ -67,6 +72,10 @@ classdef MSO44_Controller < handle
       positive partial reads continue without another query. This avoids consuming
       the entire frame budget in one stalled large VISA read. Empty/failed reads
       still abort; no CURVe retry or acquisition repeat is issued.
+      Native TCP polls NumBytesAvailable and requests only buffered bytes. VISA
+      on remote R2026b does not support that property. Injected test/legacy
+      transports without it retain bounded blocking reads. getWaveform refreshes
+      real FastFrame state/count as well as record length before any transfer.
       A short/malformed reply fails once with frame/phase/byte diagnostics;
       no blind flush/re-query or partial-frame acceptance. Timeout is restored.
       VISA timeout requests use whole seconds and change only when needed;
@@ -88,7 +97,8 @@ classdef MSO44_Controller < handle
       - Output columns preserve requested order, including duplicate indices.
 
     LIFECYCLE END
-      disconnect()      Re-enable WAVEform display; delete VISA handle.
+      disconnect()      Re-enable WAVEform display after successful transfers;
+                         close the transport without commands after a failure.
       delete (dtor)     Drains residual bytes for up to 120 s, then
                          disconnect. Survives Ctrl+C.
 
@@ -97,9 +107,9 @@ classdef MSO44_Controller < handle
         timeout errors distinguish a running incomplete capture from a stopped one.
         Optional constructor transport supports offline tests; ordinary construction
         still opens the same physical scope.
-      - The AcqState cache (RecordLength, IsFastFrame, NumFrames) is
-        populated by setHorizontal / configFastFrame. If you change these
-        on the scope outside MATLAB, getWaveform will return wrong shapes.
+      - AcqState is populated by setHorizontal/configFastFrame; getWaveform
+        refreshes record length and FastFrame state/count from the hardware.
+        Do not change configuration externally during acquisition or transfer.
       - LastWaveformTransfer retains channel/frame, phase, declared/received
         payload bytes, timeout and completion even when downloading fails.
         A failed transfer may leave an unread reply; abort/reconnect rather
@@ -124,6 +134,7 @@ classdef MSO44_Controller < handle
             'NumFrames', 0 ...          % How many frames if active
         );
         Connected = false;
+        PollAvailableBytes = false;
     end
     
     methods (Static)
@@ -152,12 +163,15 @@ classdef MSO44_Controller < handle
     end
 
     methods
-        function obj = MSO44_Controller(transport)
+        function obj = MSO44_Controller(transport,preserveData)
             % Initializing
+            if nargin<2, preserveData=false; end
+            validateattributes(preserveData,{'logical','numeric'},{'scalar','binary'});
             obj.ResourceID = 'TCPIP0::18.25.5.255::4000::SOCKET';
             if nargin<1 || isempty(transport)
                 try
-                    obj.VisaObj = visadev(obj.ResourceID);
+                    obj.VisaObj = tcpclient('18.25.5.255',4000, ...
+                        ConnectTimeout=5,Timeout=5,EnableTransferDelay=false);
                 catch ME
                     error('MSO44:ConnectionFailed', 'Could not connect to scope. Check IP and Port 4000.');
                 end
@@ -167,6 +181,16 @@ classdef MSO44_Controller < handle
             obj.Connected = true;
             obj.VisaObj.ByteOrder = 'little-endian'; % Tektronix is Little Endian
             obj.VisaObj.Timeout = 5;
+            if isprop(obj.VisaObj,'NumBytesAvailable')
+                try
+                    available=obj.VisaObj.NumBytesAvailable;
+                    obj.PollAvailableBytes=isnumeric(available) && isscalar(available) && ...
+                        isfinite(available) && available>=0;
+                catch
+                    % R2026b VISA exposes the property but rejects its getter.
+                    obj.PollAvailableBytes=false;
+                end
+            end
             % Increase Input Buffer size to handle large waveforms (e.g., 10MB+)
             % Standard buffer is often too small for deep memory.
             if isprop(obj.VisaObj, 'InputBufferSize')
@@ -176,8 +200,10 @@ classdef MSO44_Controller < handle
             % Clear status and headers
             configureTerminator(obj.VisaObj, 'LF');
             obj.flush();
-            writeline(obj.VisaObj, '*CLS');
-            writeline(obj.VisaObj, 'CLEAR');
+            if ~preserveData
+                writeline(obj.VisaObj, '*CLS');
+                writeline(obj.VisaObj, 'CLEAR');
+            end
             writeline(obj.VisaObj, 'HEADer OFF');
             % writeline(obj.VisaObj, ':DISplay:WAVEform OFF');
 
@@ -565,6 +591,10 @@ classdef MSO44_Controller < handle
             
             chNum = length(chIndices);
             results = struct();
+            obj.AcqState.IsFastFrame=obj.query('HORizontal:FASTframe:STATE?',true)~=0;
+            if obj.AcqState.IsFastFrame
+                obj.AcqState.NumFrames=obj.query('HORizontal:FASTframe:COUNt?',true);
+            end
             for wfmIdx = 1:chNum
                 chIdx = chIndices(wfmIdx);
                 srcStr = sprintf('CH%d', chIdx);
@@ -648,7 +678,8 @@ classdef MSO44_Controller < handle
                 results(wfmIdx).waveformTransfer=struct(frame_indices=frameIndices, ...
                     query_count=numel(distinctFrames),bytes_per_frame=2*recLen, ...
                     read_chunk_bytes=16384,read_timeout_seconds=10, ...
-                    timeout_seconds=obj.LastWaveformTransfer.timeoutSeconds);
+                    timeout_seconds=obj.LastWaveformTransfer.timeoutSeconds, ...
+                    transport=class(obj.VisaObj),available_byte_polling=obj.PollAvailableBytes);
 
             end
             
@@ -657,7 +688,10 @@ classdef MSO44_Controller < handle
         function disconnect(obj)
             % Cleanly close connection
             if obj.Connected && ~isempty(obj.VisaObj)
-                writeline(obj.VisaObj, ':DISplay:WAVEform ON');
+                failed=isfield(obj.LastWaveformTransfer,'complete') && ~obj.LastWaveformTransfer.complete;
+                if ~failed
+                    writeline(obj.VisaObj, ':DISplay:WAVEform ON');
+                end
                 delete(obj.VisaObj);
             end
             obj.Connected = false;
@@ -675,7 +709,12 @@ classdef MSO44_Controller < handle
             
             while toc(t) < maxWaitTime
                 try
-                    rawStream = read(obj.VisaObj, num2read, 'uint8');
+                    count=num2read;
+                    if obj.PollAvailableBytes
+                        count=min(count,obj.VisaObj.NumBytesAvailable);
+                        if count==0, break; end
+                    end
+                    rawStream = read(obj.VisaObj, count, 'uint8');
                     
                     if isempty(rawStream)
                         break;
@@ -766,7 +805,8 @@ classdef MSO44_Controller < handle
             obj.LastWaveformTransfer=struct(channel=channel,frame=frame, ...
                 recordLength=recLen,expectedBytes=2*recLen,declaredBytes=NaN, ...
                 receivedBytes=0,phase='header',timeoutSeconds=timeout, ...
-                elapsedSeconds=0,readChunkBytes=16384,chunkTimeoutSeconds=10,complete=false);
+                elapsedSeconds=0,readChunkBytes=16384,chunkTimeoutSeconds=10, ...
+                transport=class(obj.VisaObj),availableBytePolling=obj.PollAvailableBytes,complete=false);
             try
                 writeline(obj.VisaObj,'CURVe?');
                 header=obj.readWaveformBytes(2,clock);
@@ -826,6 +866,14 @@ classdef MSO44_Controller < handle
                     obj.VisaObj.Timeout=readTimeout;
                 end
                 requested=min(count-received,obj.LastWaveformTransfer.readChunkBytes);
+                if obj.PollAvailableBytes
+                    available=obj.VisaObj.NumBytesAvailable;
+                    if available==0
+                        pause(min(.005,remaining));
+                        continue;
+                    end
+                    requested=min(requested,available);
+                end
                 part=read(obj.VisaObj,requested,'uint8');
                 n=numel(part);
                 assert(n>0 && n<=requested,'MSO44:BinaryIncomplete', ...

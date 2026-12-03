@@ -5,7 +5,7 @@ This package wraps the physical instruments behind a thin MATLAB API. There are 
 | File | Instrument | Bus | Role |
 | --- | --- | --- | --- |
 | [B1500_Controller.m](B1500_Controller.m) | Keysight B1500A semiconductor parameter analyzer | GPIB0::17::INSTR | SMU + SPGU/ALWG |
-| [MSO44_Controller.m](MSO44_Controller.m) | Tektronix MSO44 mixed-signal oscilloscope | TCPIP0::18.25.5.255::4000 | FastFrame waveform capture |
+| [MSO44_Controller.m](MSO44_Controller.m) | Tektronix MSO44 mixed-signal oscilloscope | Native TCP 18.25.5.255:4000 | FastFrame waveform capture |
 
 Both classes are `handle`-typed. They are instantiated **once per experiment** by `Utils.ExpScript` (and never by analysis code) and passed by reference into every TestMode constructor.
 
@@ -227,7 +227,7 @@ The driver reasserts signed little-endian encoding and two-byte width, validates
 the definite-length IEEE block header against exactly2*actual_record_length,
 reads numeric uint8 payload in at most16KiB pieces (embedded LF is ordinary data),
 checks the final LF/CRLF, then converts a complete payload to int16. The temporary
-per-frame response budget is ceil(max(previous VISA timeout,120s)); the original
+per-frame response budget is ceil(max(previous transport timeout,120s)); the original
 timeout is restored on all exits. During reads, remaining timeout is rounded UP
 to whole seconds and assigned only when it changes. Passing fractional values
 such as119.9994 repeatedly causes VISA quantization warnings on the Windows
@@ -237,10 +237,19 @@ Payload/terminator calls have a separate10s maximum read timeout within that
 overall budget. A positive short read is appended and the SAME response is read
 again, without another CURVe?/flush. Empty reads still abort. This prevents a
 single stalled250kB read from consuming all120s before partial bytes can be used.
-On the bench, frame10 stalled after135168/250000 bytes with a large request;
-16KiB/10s reads recovered that stored frame and completed102 stored-frame reads
-without any new acquisition, including one positive short read. This establishes
-a tested workaround, not a claim about the underlying VISA/firmware cause.
+The default connection is now MATLAB native tcpclient with transfer delay disabled.
+The reader polls NumBytesAvailable and requests only bytes already buffered,
+waiting under the overall frame deadline when no bytes are available. Remote
+R2026b VISA rejects that property's getter. Injected transports without a usable
+availability property retain bounded blocking reads. Bench VISA transfers stalled
+even with16KiB requests; native TCP available-byte reads passed300 stored-frame
+transfers in forward/reverse/repeated order, with identical repeated frames.
+No new acquisition was used to establish this comparison.
+Constructor preserveData=true skips *CLS/CLEAR; getWaveform refreshes hardware
+FastFrame state/count, allowing the real driver to verify existing data without
+changing acquisition settings. Normal experiment construction still clears data.
+Cleanup drains only currently buffered TCP bytes and sends no display command
+after an incomplete binary response; it closes that connection instead.
 The manual's CURVe? note (printed2-456) warns that asynchronous transfers
 can take seconds and that another command can interrupt a pending response.
 This replaces the old5s readbinblock loop and its blind flush/re-query retries.

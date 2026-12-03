@@ -2,6 +2,22 @@
 
 Each `.m` file in this package describes one **offline analysis** that can be selected from `main_anl.m`. Every mode inherits from [BaseMode.m](BaseMode.m) and is instantiated by `Utils.AnlScript` with override struct + parent path + DataLogger + a path to the experiment's data folder. No hardware is touched.
 
+## Data selection across Mac and Windows
+
+GitHub contains code only. On the Mac, first use the local
+scripts/sync-datacatalog.sh pull to refresh paths/notes, then use
+scripts/get-output.sh with a Data-relative Run/Analysis folder to fetch its files
+into DataCache/remote-control/. Select the fetched location explicitly in the
+analysis configuration; a catalog row does not imply the MAT file is local.
+See [the root workflow](../README.md) and [+Utils/README.md](../+Utils/README.md).
+
+For remote main_anl execution, review inputs/outputs in Plan mode and provide
+explicit paths instead of GUI picking/input dialogs in MATLAB -batch. Use the
+Mac-only scripts/run-remote.sh; its logs/exit status are returned and the catalog
+is refreshed after success or failure. Analysis outputs remain under remote
+Data/ until explicitly fetched. Complete command/probe examples are in local
+scripts/README.md, which is intentionally excluded from GitHub.
+
 ## How to Find What You Need
 
 **Do NOT read every file in this folder.** Two faster paths:

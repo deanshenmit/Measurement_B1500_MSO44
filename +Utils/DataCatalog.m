@@ -2,8 +2,9 @@ classdef DataCatalog
     % DATACATALOG: One-file index for Data/ outputs, notes, and analysis lookup snippets.
     %{
     ROLE IN THE PROJECT
-      Lightweight experiment/analysis log that lives outside Data/ so it is
-      synchronized with the codebase. DataLogger.finalize() appends one JSON
+      Lightweight experiment/analysis log that lives outside Data/ and is
+      excluded from GitHub. Explicit local SSH helpers synchronize its snapshot;
+      SSH MATLAB runs refresh it after success or failure. DataLogger.finalize() appends one JSON
       line per saved output folder to DataCatalog/records.jsonl. Each record
       keeps the remote Data path and the operator note in the same object,
       making the file easy for humans and agents to search without joining
@@ -49,8 +50,10 @@ classdef DataCatalog
         bash scripts/delete-data.sh <catalog-query>
 
       The helper synchronizes records, finds exactly one record by path or
-      note text, deletes that remote Data folder, removes the JSONL record,
-      and uploads the updated catalog. Prefer marking a run as
+      note text, quarantines that remote Data folder under Data/.RemoteTrash/,
+      and removes its JSONL record with a remote-revision check and backup.
+      No automatic permanent purge is performed. See local scripts/README.md
+      for pull/push/replace conflicts and restoration. Prefer marking a run as
       unsuccessful with addNote() when you only need provenance; delete
       only when the output folder itself should be removed.
     %}

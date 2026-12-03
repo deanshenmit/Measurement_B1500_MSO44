@@ -46,6 +46,39 @@ If you are an autonomous agent, prefer reading only the leading block-comment pa
 - **Generic feedback control:** instantiate `Utils.BlackBoxZeroSeeker` inside any mode's `runExp` (see `+TestModes/PulseParamServo.m` and `+TestModes/FindSteadyState.m` for examples).
 - **Offline plotting:** load `MeasurementData.mat`, then `Utils.Visualization.show(data, 'TestModes.IVSweep')` re-renders the same figure that `updateMonitor` produced live.
 
+## Remote catalog and data handoff
+
+DataCatalog and Data are local runtime files, excluded from GitHub. Before
+searching on the Mac, explicitly refresh the remote catalog:
+
+```bash
+bash scripts/sync-datacatalog.sh pull
+# Search with Utils.DataCatalog.find(...) / showDataStructureInput(...) in MATLAB.
+bash scripts/get-output.sh 'WaferChip/Dut/RetentionAdaptive/Run1_1_timestamp_note'
+```
+
+SSH MATLAB runs automatically attempt a catalog pull after both success and
+failure. Pull uses the remote snapshot, backing up differing local contents;
+it does not merge stale rows back into the index. Review any unpushed note edits
+from the backup before writing back. Explicit push merges by remote_data_path
+(local record wins); replace replaces the full list. Both require the revision
+from the last pull to match and back up the old remote file. A conflict stops
+without silently overwriting another update. Do not write the catalog while
+desktop MATLAB is measuring or another operator is editing it.
+
+get-output.sh takes a path relative to remote Data/, and downloads a file or
+folder into local DataCache/remote-control/ with the same relative tree. It
+checks length/SHA256 before replacing each file and leaves other caches intact.
+Point offline analysis at the fetched folder explicitly; a catalog refresh
+alone does not download the corresponding MAT files.
+
+delete-data.sh retains the unique-query and confirmation workflow, but now moves
+the output into remote Data/.RemoteTrash/<operation-ID> before removing its row.
+The original path and record are saved beside it; there is no automatic permanent
+purge. Prefer adding an unsuccessful/superseded note when retaining provenance.
+Detailed commands, conflict recovery, and restoration are in the Mac-only
+scripts/README.md; [the root README](../README.md) summarizes the SSH workflow.
+
 ## ALWG binary debugging (no hardware)
 
 `D = Utils.decodeALWG(patternBytes, sequenceBytes, options)` accepts the raw

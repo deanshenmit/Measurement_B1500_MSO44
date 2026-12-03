@@ -17,7 +17,7 @@ A MATLAB framework that drives a **Keysight B1500A semiconductor parameter analy
 ├── DataCatalog/            Lightweight JSONL index of remote Data paths + notes.
 ├── Data/                   Per-device run folders (created at run time).
 ├── DataCache/              Local cache of files fetched from the remote.
-└── scripts/                Bash helpers for sync / remote run / fetch.
+└── scripts/                Local-only SSH/GitHub run, catalog and data helpers.
 ```
 
 Each `+Folder/` is a MATLAB package; classes inside are addressed as `Folder.ClassName`.
@@ -135,83 +135,115 @@ That gives you the one-line summary + the payload (~120 lines is enough for ever
 - **Discover available experiments:** `Utils.ModeList.show()` (testing) or `Utils.ModeList.show('anl')` (analysis).
 - **Generate paste-ready override defaults:** `Utils.ParamList.copyDefaultsFrom('<ModeName>')`.
 
-## Code synchronization through GitHub
+## Code synchronization through GitHub and SSH
 
 Repository: https://github.com/deanshenmit/Measurement_B1500_MSO44 (public).
 
-GitHub now synchronizes CODE ONLY between the Mac and Windows MATLAB workstation.
-The root allowlist includes +*/ packages (including their READMEs and vendor PDFs),
-main*.m, README.md, .gitignore and .gitattributes. Data/, DataCache/, DataCatalog/,
-.env, scripts/, tests/ and local agent/tool files stay local. Data transfer and
-catalog selection are manual; the legacy SSH scripts are not the default workflow.
-Git pull/push never runs MATLAB or starts the instruments.
+GitHub synchronizes CODE ONLY: root +*/ packages (including READMEs and vendor
+PDFs), main*.m, README.md, .gitignore and .gitattributes. Data/, DataCache/,
+DataCatalog/, .env, scripts/, tests/ and agent/tool files remain local. The
+code-only history migration is complete; the old history is on the LOCAL
+local-history-before-github backup branch. Push only main, never --all/--mirror
+or that backup branch. Do not repeat the migration or repository creation.
 
-Adding .gitignore does not remove already-tracked files or historical versions.
-The original Mac repository was migrated to a NEW root commit for GitHub, with
-all previous history retained on the LOCAL local-history-before-github branch.
-This migration is ALREADY COMPLETE. The following is historical reference for
-the one-time transition; do not repeat it in the current workspace or a clone:
+### Daily code changes
+
+From the Mac project directory:
 
 ```bash
-git branch local-history-before-github
-git checkout --orphan github-code
-git rm -r -f --cached .
-git add .
 git status --short
-git commit -m "Initial code-only snapshot"
-git branch -M main
+git pull --ff-only
+# Edit, inspect the diff, and validate the change.
+git add <files-for-this-change>
+git commit -m "Describe the change"
+bash scripts/sync-push.sh
 ```
 
-The --cached command removes index entries ONLY, leaving working files/data in
-place; -f allows clearing entries even when current code differs from the old index. Check the staged list before committing: only allowed code/config entries
-should appear. The backup branch is local history, not part of the GitHub branch;
-push ONLY main, never --all/--mirror or the backup branch. The transition is
-one-time only. Existing uncommitted package/main edits become part of the new
-code snapshot, while local data/scripts/tests remain on disk and ignored.
-
-GitHub CLI is installed and authenticated on the Mac. For reference, the setup
-commands below create a NEW public remote; do not recreate the existing repository:
+The LOCAL sync-push.sh pushes committed main to GitHub, then uses verified-key
+SSH to run git pull --ff-only on Windows. It refuses uncommitted local changes;
+Windows also refuses a dirty worktree or a pull during an SSH MATLAB run.
+It does not auto-commit, reset/stash, tar-copy files, clear caches, or transfer data.
+A successful GitHub push followed by failed Windows pull is not a completed
+deployment: fix the remote condition, then use remote-control.sh pull.
 
 ```bash
-brew install gh
-gh auth login
-gh auth setup-git
-gh repo create deanshenmit/Measurement_B1500_MSO44 --public --source=. --remote=origin
-git push -u origin main
+bash scripts/sync-pull.sh              # GitHub -> Mac only
+bash scripts/remote-control.sh pull    # GitHub -> Windows only
+bash scripts/remote-control.sh status  # Windows revision, worktree and helper activity
 ```
 
-The existing Mac workspace already has origin configured. On Windows, install
-Git for Windows, open PowerShell and clone into a NEW empty directory:
+Windows edits must be committed and pushed there before pulling on Mac. Manual
+Windows update while no measurement is running:
 
 ```powershell
-git clone https://github.com/deanshenmit/Measurement_B1500_MSO44.git C:\Lab\Measurement_B1500_MSO44
-Set-Location C:\Lab\Measurement_B1500_MSO44
-```
-
-Cloning/pulling this public repository does not require login. Pushing changes
-requires authentication with an account that has write access.
-Do not clone directly over an existing nonempty measurement folder. Existing
-Windows data remain in their old location; copy/select them manually when needed.
-Open this new code folder in MATLAB before running. Instrument drivers, VISA,
-addresses and channel/experiment settings still need to match that workstation.
-
-Normal Mac update, from the project folder:
-
-```bash
-git add .
-git commit -m "Describe the code change"
-git push
-```
-
-Normal Windows update, while no measurement is running:
-
-```powershell
-Set-Location C:\Lab\Measurement_B1500_MSO44
+Set-Location Y:\Measurement_B1500_MSO44  # existing workstation project
+# Review/commit local edits before pulling.
 git status --short
 git pull --ff-only
 ```
 
-Review/commit any local code edits before pulling. --ff-only stops rather than
-creating an unexpected merge. If Windows settings need to travel back, commit
-and push those code edits there, then pull on Mac before the next edit. Data and
-.env remain local on both computers; they are not part of this synchronization.
+A fresh clone goes into a NEW empty directory; never clone over a measurement
+folder. Public clone/pull needs no GitHub login; push needs write authorization.
+Drivers, VISA, instrument addresses and device settings remain workstation-specific.
+
+### Run remotely and retrieve results
+
+The Mac's local scripts use a dedicated SSH key, a pinned Windows host key,
+and the existing local .env to access the network share independently of Y:.
+Secrets, keys and scripts are not uploaded as project files. Every run starts
+MATLAB -wait -batch and returns live stdout/stderr plus its exit status.
+
+```bash
+bash scripts/run-remote.sh main_test.m            # GitHub deploy, then run
+bash scripts/run-remote.sh --no-sync main_test.m  # run already deployed script
+bash scripts/run-remote.sh --probe main_test.m    # stage ONLY this local diagnostic
+bash scripts/get-output.sh test_result.png
+bash scripts/get-output.sh test_result.mat
+bash scripts/remote-control.sh list-data
+bash scripts/get-output.sh 'WaferChip/Dut/RetentionAdaptive/Run1_1_timestamp_note'
+```
+
+--probe keeps the project cwd, gives the staged script a unique entry name,
+and uses the already deployed project dependencies; it does not need a Git
+commit. main_test touches no instruments and writes a small PNG/MAT diagnostic.
+Use it for fprintf/assert/which/ver and offline checks; avoid interactive dialogs.
+Review experiment configuration, device, data folders and expected output before
+main_exp/main_anl. Probe code itself has no hardware sandbox.
+
+CLI logs stay under local DataCache/remote-control/logs/; MATLAB logs stay under
+remote Data/RemoteControl/. Outputs are fetched on request into local
+DataCache/remote-control/<Data-relative-path>, preserving subdirectories.
+File/folder downloads stream chunks, verify length/SHA256, and only replace a
+local file once complete. They do not mirror all Data or clear other caches.
+Stopping the local SSH client does not prove the remote MATLAB stopped; inspect
+Windows before retrying. The helper lock cannot detect desktop MATLAB activity.
+
+### Catalog and oscilloscope
+
+After each SSH MATLAB run (success or failure), the helper refreshes the local
+DataCatalog snapshot. For data selection, refresh explicitly first:
+
+```bash
+bash scripts/sync-datacatalog.sh pull
+# Edit local notes, then write back if the remote catalog revision still matches:
+bash scripts/sync-datacatalog.sh push
+```
+
+Catalogs and data never enter GitHub. Pull backs up differing local contents;
+push merges local records/notes, replace explicitly replaces the entire remote
+list, and both writes refuse a stale revision and preserve a remote backup.
+Data deletion requires a unique catalog query and confirmation; delete-data.sh
+now quarantines the folder under remote Data/.RemoteTrash and removes the index
+row. It never automatically purges that quarantine. See [+Utils/README.md](+Utils/README.md).
+
+Only while measurement is STOPPED, open http://18.25.5.255/ in native Chrome and
+click **Instrument Control (e*Scope®)**. Close the control tab before starting
+MATLAB acquisition; do not inspect/change its control interface during a run.
+The helper's status is only one part of confirming the workstation is idle.
+See [+Drivers/README.md](+Drivers/README.md).
+
+The complete setup, command compatibility table, catalog conflict handling,
+probe examples, transfer paths and recovery instructions are in LOCAL
+scripts/README.md; agent rules are in LOCAL AGENTS.md. These are intentionally
+excluded from GitHub, so a fresh clone does not include the SSH helpers or .env.
+The existing Mac workspace retains them; Windows needs only Git and MATLAB.

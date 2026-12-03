@@ -9,6 +9,26 @@ This package wraps the physical instruments behind a thin MATLAB API. There are 
 
 Both classes are `handle`-typed. They are instantiated **once per experiment** by `Utils.ExpScript` (and never by analysis code) and passed by reference into every TestMode constructor.
 
+## Remote operation and viewing the scope
+
+The Mac's local SSH helpers run MATLAB on Windows; they do not require Windows
+App keyboard automation. Code is deployed through GitHub, while logs and selected
+outputs are retrieved over SSH. See [the root workflow](../README.md) and the
+Mac-only scripts/README.md for commands and connection setup.
+
+To inspect the actual scope screen, first confirm that measurement has stopped
+(including any desktop MATLAB session). Open http://18.25.5.255/ in native
+Chrome and click **Instrument Control (e*Scope®)**. Check Stop/Run, FastFrame
+count, horizontal/trigger/vertical settings there. Close the control tab BEFORE
+starting MATLAB acquisition. Do not open/control e*Scope during a run; the home
+page can remain open. Save diagnostic screenshots under local DataCache/.
+The web interface is separate from the driver's SCPI connection on port 4000.
+SSH helper status reports its own run lock, not desktop MATLAB activity.
+
+For instrument-free connectivity checks use main_test.m through the local
+run-remote.sh --probe entry; this does not construct either driver. Before an
+actual main_exp run, review the device/channel/configuration and expected output.
+
 ## Reading The Driver Code
 
 Both files keep a one-line summary on the first comment line and then a long `%{ ... %}` block-comment payload covering:

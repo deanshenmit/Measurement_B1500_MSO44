@@ -2,6 +2,22 @@
 
 Each `.m` file in this package describes one experiment that can be selected from `main_exp.m`. Every mode inherits (directly or transitively) from [BaseMode.m](BaseMode.m) and is instantiated by `Utils.ExpScript` with a B1500 controller, an MSO44 controller, an override struct, the parent's `pathArray`, and a `DataLogger`.
 
+## Running on the Windows workstation
+
+Use the Mac's local scripts/run-remote.sh to deploy committed code through
+GitHub and run a reviewed dashboard over verified-key SSH. Before main_exp,
+review the selected mode, device/channel settings, overrides and expected output
+in Plan mode. Close Chrome's scope Instrument Control tab before acquisition;
+inspect that page only after measurement stops. The helper returns live logs,
+preserves MATLAB error exit codes and refreshes the local catalog after a run.
+Retrieve the selected Run folder with get-output.sh; see [the root workflow](../README.md)
+and local scripts/README.md for exact commands and log paths.
+
+main_test.m / run-remote.sh --probe can check connectivity and offline pulse
+encoding without instruments; a successful smoke test does not run or validate
+the physical TestMode. The probe uses deployed class dependencies and is not a
+hardware sandbox. Do not automatically repeat a measurement after an SSH loss.
+
 ## How to Find What You Need
 
 **Do NOT read every file in this folder.** Two faster paths:

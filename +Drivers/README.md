@@ -200,8 +200,13 @@ The driver reasserts signed little-endian encoding and two-byte width, validates
 the definite-length IEEE block header against exactly2*actual_record_length,
 reads numeric uint8 payload in at most1MiB pieces (embedded LF is ordinary data),
 checks the final LF/CRLF, then converts a complete payload to int16. The temporary
-per-frame response budget is max(previous VISA timeout,120s), restored on all
-exits. The manual's CURVe? note (printed2-456) warns that asynchronous transfers
+per-frame response budget is ceil(max(previous VISA timeout,120s)); the original
+timeout is restored on all exits. During reads, remaining timeout is rounded UP
+to whole seconds and assigned only when it changes. Passing fractional values
+such as119.9994 repeatedly causes VISA quantization warnings on the Windows
+driver. Elapsed time is checked before AND after each read; a blocking call may
+overrun the budget by less than1s, and an expired response is rejected.
+The manual's CURVe? note (printed2-456) warns that asynchronous transfers
 can take seconds and that another command can interrupt a pending response.
 This replaces the old5s readbinblock loop and its blind flush/re-query retries.
 

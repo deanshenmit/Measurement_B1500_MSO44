@@ -65,6 +65,8 @@ classdef MSO44_Controller < handle
       block header against 2*recLen, reads payload in <=1MiB pieces, then LF/CRLF.
       A short/malformed reply fails once with frame/phase/byte diagnostics;
       no blind flush/re-query or partial-frame acceptance. Timeout is restored.
+      VISA timeout requests use whole seconds and change only when needed;
+      elapsed-time checks enforce the frame budget without rounding-warning spam.
       Returns struct array (one element per channel) with fields:
         .timeVector     [recLen x 1] trigger-relative seconds: (i-PT_OFF)*XINCR+XZERO
         .voltageMatrix  [recLen x M] Volts (M = number of frames returned;
@@ -752,7 +754,7 @@ classdef MSO44_Controller < handle
             % warning (2-456). One frame per query (DATA:FRAMESTART/STOP,2-462).
             % Read uint8 first: typecast must never see an odd/truncated payload.
             previousTimeout=obj.VisaObj.Timeout;
-            timeout=max(previousTimeout,120);
+            timeout=ceil(max(previousTimeout,120));
             restore=onCleanup(@()obj.restoreTimeout(previousTimeout));
             obj.VisaObj.Timeout=timeout;
             clock=tic;
@@ -806,7 +808,15 @@ classdef MSO44_Controller < handle
             while received<count
                 remaining=obj.LastWaveformTransfer.timeoutSeconds-toc(clock);
                 assert(remaining>0,'MSO44:BinaryTimeout','Waveform response exceeded its read budget.');
-                obj.VisaObj.Timeout=remaining;
+                % VISA quantizes Timeout. Passing budget-toc (e.g.119.9994)
+                % at every read produces a warning for almost every segment.
+                % Use integer seconds, avoid redundant property writes, and
+                % check elapsed time after the read as well. A blocking read
+                % may overrun the budget by <1s due to this coarse ceiling.
+                readTimeout=ceil(remaining);
+                if obj.VisaObj.Timeout~=readTimeout
+                    obj.VisaObj.Timeout=readTimeout;
+                end
                 requested=min(count-received,1024*1024);
                 part=read(obj.VisaObj,requested,'uint8');
                 n=numel(part);
@@ -817,6 +827,8 @@ classdef MSO44_Controller < handle
                 if strcmp(obj.LastWaveformTransfer.phase,'payload')
                     obj.LastWaveformTransfer.receivedBytes=received;
                 end
+                assert(toc(clock)<=obj.LastWaveformTransfer.timeoutSeconds, ...
+                    'MSO44:BinaryTimeout','Waveform response exceeded its read budget.');
             end
         end
 

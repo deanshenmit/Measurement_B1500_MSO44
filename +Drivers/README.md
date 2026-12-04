@@ -271,3 +271,13 @@ is unchanged. A changed capture or second failure aborts; it never re-arms or
 re-fires. `waveformTransfer.readRecovery` retains both failure and identity proof.
 Injected/offline transports retain single-attempt behavior unless a reconnect
 factory is supplied explicitly. See driver payload for the complete contract.
+
+Block paths call `armBlockAcquisition` before any SPGU output and require both
+ACQUIRE=1 and TRIGGER:STATE=READY. ARMED still means pretrigger RAM is filling
+(vendor manual printed2-1896). The default readiness budget scales with the
+actual record duration, allowing long records to prefill. Failure stops the
+scope and propagates before pulses; LastAcquisitionArm/acquisitionArm retain
+progress. Legacy `start()` remains unchanged. Completion polling now waits for
+BOTH stopped state and the full frame count within its existing budget, so a
+lagging stopped counter can catch up without another acquisition. A persistently
+short count still fails and never causes an automatic pulse retry.

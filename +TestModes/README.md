@@ -601,3 +601,20 @@ settling and servo saturation remain visible. The subtitle reports the last raw-
 FindSteadyState also retains each successful waveform preamble and transfer
 metadata in sequence, including any identity-verified stored-download recovery.
 SampleTransient retains the same diagnostics under actualScope.
+
+Block FSS and SampleTransient verify the scope's READY state before pulses,
+with record-duration-dependent pretrigger waiting and saved acquisitionArm
+metadata. A stopped-but-short frame counter is polled to the same deadline;
+missing frames are never silently accepted or re-fired.
+The dashboard enables a pre-output lower-bound time-budget check using earliest
+consecutive FSS acceptance plus one source batch. The1000-block long window now
+has86400s instead of20000s: strict preparation alone exceeds the old budget.
+This lower bound excludes transfer, arming, preset and extra convergence time;
+the complete original-count experiment can take many hours.
+
+The retention summary now includes both measured gate current (dashed, right nA
+axis) and initial-level-subtracted source current (solid, left nA axis) against
+meas-relative log time. Legends preserve accepted/captured N and the source
+requested/actual windows/status and explicit overall completeness. The time
+axis spans only acquired positive times. Saved means and raw arrays remain in amperes;
+only plotted units change, and each displayed window is capped at5000 points.

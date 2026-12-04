@@ -38,6 +38,10 @@ classdef RetentionAdaptive < TestModes.BaseMode
       this band immediately triggers preset+FSS before another batch. At servo
       bounds use the tighter initial acceptance band; invalid end data recover.
       recover_after_empty=3, max_recoveries=5 are additional failure limits;
+      check_minimum_time_budget=false (dashboard true) rejects impossible
+      window budgets before any GateCheck/conditioning pulses. The lower bound
+      includes earliest consecutive FSS acceptance plus one unrounded source
+      batch; preset/IO/arming/extra attempts need additional margin.
       max_batches=30,max_window_seconds=20000 checked between
       calls. steady_attempts=3,steady_min_length=30. V_meas_diff=-.2 shapes the
       auto back start if .PulseParamServo.self.start_point=NaN.
@@ -80,6 +84,12 @@ classdef RetentionAdaptive < TestModes.BaseMode
       Clipped response frames remain rejected; double the scale floor for the next batch
       under existing attempt/time limits. Saved batches contain raw extrema,
       scopeClipped, and verticalSelection with reference/request/read-back.
+
+    PLOT
+      Log-time source current change and gate current use independent nA axes.
+      Solid source traces show accepted N, status and requested/actual windows;
+      dashed gate traces show all captured N. At most5000 display points per
+      window; full means, counts and raw records remain saved.
 
     TIMEBASE / OUTPUT
       Instrument-rounded timebase may extend the physical meas pulse; requested
@@ -140,6 +150,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 V_meas_diff=-.0, ...
                 max_batches=30, ...
                 max_window_seconds=20000, ...
+                check_minimum_time_budget=false, ...
                 max_recoveries=5, ...
                 recover_after_empty=3, ...
                 steady_attempts=3, ...
@@ -242,6 +253,31 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 drift=(x.'*(b-baseline))/sum(x.^2)*(max(x)-min(x))/read;
             else
                 drift=zeros(size(g));
+            end
+        end
+
+        function seconds=minimumWindowSeconds(P,F,B)
+            % Lower bound only: ideal unrounded source time, earliest possible
+            % consecutive FSS acceptance; transfer/arming/preset time is extra.
+            n=numel(P.horizontal_windows); seconds=zeros(1,n);
+            iterations=max(4,F.min_steps)+F.stable_batches-1;
+            assert(F.max_steps>=iterations,'RetentionAdaptive:TimeBudget', ...
+                'Steady max_steps cannot reach min_steps plus the required stable streak.');
+            for wi=1:n
+                cfg=B; cfg.V_rest=P.V_base;
+                cfg.desc_V_up_start=P.V_base+P.V_desc; cfg.desc_V_dn_start=P.V_base-P.V_desc;
+                cfg.base_time=P.base_time;
+                cfg.block_repeat=TestModes.RetentionAdaptive.atWindow(P.block_counts,wi,n,'block_counts');
+                cfg.skip_meas=true; cfg.repeat=F.FastFrame_count;
+                conditioning=TestModes.PulseTrainDescVBlock.compile(cfg);
+                cfg.skip_meas=false;
+                batch=TestModes.RetentionAdaptive.atWindow(P.batch_counts,wi,n,'batch_counts');
+                target=TestModes.RetentionAdaptive.atWindow(P.target_counts,wi,n,'target_counts');
+                cfg.repeat=min(batch,target); cfg.back_enabled=batch>1;
+                cfg.V_meas=P.V_base+P.V_meas_list(1); cfg.V_back=P.V_base;
+                cfg.meas_t_pulse=P.horizontal_windows(wi);
+                source=TestModes.PulseTrainDescVBlock.compile(cfg);
+                seconds(wi)=iterations*conditioning.Timing.total_time+source.Timing.total_time;
             end
         end
 
@@ -619,6 +655,17 @@ classdef RetentionAdaptive < TestModes.BaseMode
                     end
                 end
             end
+            validateattributes(P.check_minimum_time_budget,{'logical','numeric'},{'scalar','binary'});
+            if P.check_minimum_time_budget
+                F=obj.Steady.getParam(); B=obj.Transient.PulseGenerator.getParam();
+                minimum=TestModes.RetentionAdaptive.minimumWindowSeconds(P.toStruct(),F.toStruct(),B.toStruct());
+                for wi=1:numel(minimum)
+                    budget=obj.atWindow(P.max_window_seconds,wi,numel(minimum),'max_window_seconds');
+                    assert(budget>minimum(wi),'RetentionAdaptive:TimeBudget', ...
+                        'Window%g s budget%g s cannot fit even minimum preparation+one batch%g s (IO/arming extra).', ...
+                        P.horizontal_windows(wi),budget,minimum(wi));
+                end
+            end
             for key={'conductance_tolerance_rel','conductance_tolerance_abs', ...
                     'baseline_std_max','baseline_drift_max','recovery_tolerance_rel','recovery_tolerance_abs'}
                 validateattributes(P.(key{1}),{'numeric'},{'scalar','real','finite','nonnegative'});
@@ -661,19 +708,49 @@ classdef RetentionAdaptive < TestModes.BaseMode
     methods (Static)
         function plotResults(ax,R)
             if ~isfield(R,'windows'), return; end
-            hold(ax,'on');
+            hasGate=isfield(R,'gate') && ~isempty(R.gate);
+            if hasGate, yyaxis(ax,'left'); end
+            hold(ax,'on'); colors=lines(max(1,numel(R.windows)));
+            displayMin=Inf; displayMax=0;
             for k=1:numel(R.windows)
                 W=R.windows(k); if isempty(W.meanDeltaCurrent), continue; end
                 keep=find(W.timeVector>0 & isfinite(W.meanDeltaCurrent));
                 if isempty(keep), continue; end
                 keep=keep(unique(round(linspace(1,numel(keep),min(5000,numel(keep))))));
-                semilogx(ax,W.timeVector(keep),W.meanDeltaCurrent(keep),'DisplayName', ...
-                    sprintf('V=%.3g, request=%.3gs, actual=[%.3g,%.3g]s, n=%d (%s)', ...
+                displayMin=min(displayMin,min(W.timeVector(keep))); displayMax=max(displayMax,max(W.timeVector(keep)));
+                semilogx(ax,W.timeVector(keep),W.meanDeltaCurrent(keep)*1e9, ...
+                    'LineStyle','-','Marker','none','LineWidth',1.3,'Color',colors(k,:),'Tag','source','DisplayName', ...
+                    sprintf('Source %.3g V | request %.3g s, actual %.3g-%.3g s | N=%d (%s)', ...
                     W.V_meas,W.window,min(W.actualWindows),max(W.actualWindows),W.acceptedCount,W.status));
             end
-            set(ax,'XScale','log'); xlabel(ax,'Time since meas rise [s]');
-            ylabel(ax,'Initial-level-subtracted source current [A]');
-            legend(ax,'show'); grid(ax,'on'); hold(ax,'off');
+            ylabel(ax,'Source current change (nA)','Interpreter','none'); ax.YColor=[.15 .15 .15];
+            if hasGate
+                yyaxis(ax,'right'); hold(ax,'on');
+                for k=1:numel(R.gate)
+                    Q=R.gate(k); keep=find(Q.timeVector>0 & isfinite(Q.meanCurrent));
+                    if isempty(keep), continue; end
+                    keep=keep(unique(round(linspace(1,numel(keep),min(5000,numel(keep))))));
+                    displayMin=min(displayMin,min(Q.timeVector(keep))); displayMax=max(displayMax,max(Q.timeVector(keep)));
+                    semilogx(ax,Q.timeVector(keep),Q.meanCurrent(keep)*1e9, ...
+                        '--','Marker','none','Color',[.3 .3 .3],'LineWidth',1.2,'Tag','gate', ...
+                        'DisplayName',sprintf('Gate %.3g V | N=%d',Q.V_meas,Q.count));
+                end
+                ylabel(ax,'Gate current (nA)','Interpreter','none'); ax.YColor=[.3 .3 .3]; hold(ax,'off');
+            end
+            if hasGate, yyaxis(ax,'left'); end
+            set(ax,'XScale','log','XMinorGrid','off','YMinorGrid','off');
+            if isfinite(displayMin) && displayMax>displayMin, xlim(ax,[displayMin displayMax]); end
+            xlabel(ax,'Time from measurement gate rise (s)','Interpreter','none');
+            if isfield(R,'conductanceRef')
+                title(ax,sprintf('Retention | initial reference %.4g mS',R.conductanceRef*1e3),'Interpreter','none');
+            else
+                title(ax,'Retention','Interpreter','none');
+            end
+            if isfield(R,'complete')
+                status='INCOMPLETE'; if R.complete, status='COMPLETE'; end
+                title(ax,sprintf('%s | %s',char(ax.Title.String),status),'Interpreter','none');
+            end
+            legend(ax,'show','Location','best','Interpreter','none'); grid(ax,'on'); hold(ax,'off');
         end
     end
 end

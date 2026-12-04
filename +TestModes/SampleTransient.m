@@ -69,6 +69,8 @@ classdef SampleTransient < TestModes.BaseMode
       Block waveform download failures save waveformTransfer/transferFailure
       before cleanup (frame/phase/expected/received bytes); no automatic rerun.
       actualScope.waveformTransfer preserves successful download metadata.
+      acquisitionArm records a verified READY AUX trigger before any block
+      pulses, with a wait budget scaled to actual record duration.
       Automatic post-capture padding is at V_rest; back width/base_time stay fixed.
       Results.triggerSafety saves period, record end and available rearm gap.
       With global.gateSafetyEnabled, Results.gateSafety archives the validated
@@ -491,7 +493,14 @@ classdef SampleTransient < TestModes.BaseMode
                 'period=%.9g s; gap=%.9g s (rearm enforced=%d, half-window=%.9g, extra=%.9g, holdoff=%.9g).\n'], ...
                 actualStart,actualStart+actualDuration,actualDuration,T.sequence_time, ...
                 safety.rearmGap,safety.enforced,.5*actualDuration,slack,setup.holdoffTime);
-            obj.Scope.start(); obj.PulseGenerator.run();
+            try
+                obj.Results.set(acquisitionArm=obj.Scope.armBlockAcquisition());
+            catch ME
+                obj.Results.set(acquisitionArm=obj.Scope.LastAcquisitionArm, ...
+                    acquisitionFailure=struct(identifier=ME.identifier,message=ME.message));
+                rethrow(ME);
+            end
+            obj.PulseGenerator.run();
             if isfield(obj.PulseGenerator.CachedALWG,'gateSafety')
                 obj.Results.set(gateSafety=obj.PulseGenerator.CachedALWG.gateSafety);
             end

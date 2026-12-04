@@ -51,10 +51,18 @@ classdef MSO44_Controller < handle
       setupHighResFastFrame(frameCount)
                          Convenience: HIRes + SEQuence + FastFrame ON +
                          Summary ON. Stops acquisition first.
-      start / stop      ACQuire:STATE ON/OFF (start pauses 0.4 s after).
+      start / stop      Legacy ACQuire:STATE ON/OFF (start pauses0.4s after).
+      armBlockAcquisition([timeoutSeconds]) starts once and verifies ACQUIRE=1
+                         AND TRIGGER:STATE=READY before block pulses. ARMED is
+                         still pretrigger filling. Default budget=max(5,1.1*record
+                         duration+5)s accommodates long records. Failure stops
+                         once, without pulses/re-arm; LastAcquisitionArm records
+                         progress. Block callers save it as acquisitionArm.
       waitForAcquisition(timeoutSeconds, expectedFrames) polls ACQuire:STATE?
                          until single-sequence acquisition stops; verifies the
-                         acquired frame count. Throws on timeout/incomplete data.
+                         acquired frame count, allowing stopped counters to finish
+                         updating within the same bounded wait. Throws on timeout/
+                         persistently incomplete data; never repeats an acquisition.
                          Use before unloading; data availability alone may be stale.
       waitForTrigger    *OPC? polling with 60 s timeout.
       waitForUnloading  Polls DATa:SOUrce:AVAILable? until the scope
@@ -132,6 +140,7 @@ classdef MSO44_Controller < handle
     properties (SetAccess = private)
         LastAcquisitionSetup = struct()
         LastAcquisitionWait = struct()
+        LastAcquisitionArm = struct()
         LastWaveformTransfer = struct()
     end
 
@@ -436,6 +445,34 @@ classdef MSO44_Controller < handle
             pause(0.4);
         end
         
+        function info=armBlockAcquisition(obj,timeoutSeconds)
+            % Block-only readiness guard. ARMED is still filling pretrigger RAM;
+            % READY means an AUX edge can be accepted (vendor printed2-1896).
+            rate=obj.query('HORizontal:SAMPLERate?',true);
+            validateattributes(rate,{'numeric'},{'scalar','real','finite','positive'});
+            duration=obj.AcqState.RecordLength/rate;
+            if nargin<2, timeoutSeconds=max(5,1.1*duration+5); end
+            validateattributes(timeoutSeconds,{'numeric'},{'scalar','real','finite','positive'});
+            info=struct(recordDuration=duration,timeoutSeconds=timeoutSeconds, ...
+                elapsedSeconds=0,triggerState='',acquisitionState=NaN,ready=false,progress={{}});
+            obj.LastAcquisitionArm=info; started=tic; obj.start();
+            while true
+                trigger=obj.query('TRIGger:STATE?'); state=obj.query('ACQuire:STATE?',true);
+                info.elapsedSeconds=toc(started); info.triggerState=trigger; info.acquisitionState=state;
+                info.progress{end+1}=struct(elapsedSeconds=info.elapsedSeconds,triggerState=trigger,state=state);
+                info.ready=state==1 && strcmpi(strtrim(trigger),'READY');
+                obj.LastAcquisitionArm=info;
+                if info.ready, return; end
+                if state==0 || info.elapsedSeconds>=timeoutSeconds
+                    obj.stop();
+                    error('MSO44:ArmTimeout', ...
+                        'No READY AUX capture before pulses: state=%g, trigger=%s after%.3gs (budget%.3gs).', ...
+                        state,trigger,info.elapsedSeconds,timeoutSeconds);
+                end
+                pause(.1);
+            end
+        end
+
         function stop(obj)
             % STOP Halts acquisition
             obj.write('ACQuire:STATE OFF');
@@ -517,7 +554,7 @@ classdef MSO44_Controller < handle
                 acquisitionState=NaN,elapsedSeconds=0,timeoutSeconds=timeoutSeconds, ...
                 complete=false,progress=zeros(0,3));
             obj.LastAcquisitionWait=info;
-            started=tic; previous=-1;
+            started=tic; previous=-1; previousState=NaN;
             while true
                 state=obj.query('ACQuire:STATE?',true);
                 if obj.AcqState.IsFastFrame
@@ -527,13 +564,18 @@ classdef MSO44_Controller < handle
                 end
                 elapsed=toc(started);
                 info.actualFrames=actual; info.acquisitionState=state; info.elapsedSeconds=elapsed;
-                if actual~=previous || state==0
+                if actual~=previous || state~=previousState
                     info.progress(end+1,:)=[elapsed actual state];
-                    previous=actual;
+                    previous=actual; previousState=state;
                 end
                 obj.LastAcquisitionWait=info;
-                if state==0, break; end
+                if state==0 && isfinite(actual) && actual==expectedFrames, break; end
                 if elapsed>timeoutSeconds
+                    if state==0
+                        error('MSO44:IncompleteAcquisition', ...
+                            'Expected %d completed frames; stopped counter remained %g after%.3gs.', ...
+                            expectedFrames,actual,elapsed);
+                    end
                     obj.stop();
                     fprintf('MSO44 acquisition timeout: %g/%d frames, state=%g, elapsed=%.3g s.\n', ...
                         actual,expectedFrames,state,elapsed);

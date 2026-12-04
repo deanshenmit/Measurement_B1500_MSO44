@@ -40,7 +40,8 @@ classdef FindSteadyState < TestModes.BaseMode
       .PulseTrainDescV.self          pass-through.
       Block ALWG only: acquisition_timeout_margin=30s after pulse completion.
       Reset/read back AUX holdoff and frame capacity before pulses; verify actual
-      stopped acquisition/frame count before downloading. sequence.acquisitionWait,
+      READY trigger acceptance before pulses, then stopped acquisition/frame
+      count before downloading. acquisitionArm retains the pretrigger wait. sequence.acquisitionWait,
       acquisitionSetup/acquisitionFailure and transferFailure retain diagnostics.
       Missing frames or transfer failures stop once; never re-fire automatically.
 
@@ -222,7 +223,17 @@ classdef FindSteadyState < TestModes.BaseMode
                     'Actual vertical scale is below min_vertical_scale.');
                 obj.B1500.write(sprintf('DI %g,%g,%g', G.Offset_channel, ...
                     P.IRange, P.IOffset));
-                obj.Scope.start();
+                if blockMode
+                    try
+                        obj.Results.sequence(idx).acquisitionArm=obj.Scope.armBlockAcquisition();
+                    catch ME
+                        obj.Results.set(acquisitionArm=obj.Scope.LastAcquisitionArm, ...
+                            acquisitionFailure=struct(identifier=ME.identifier,message=ME.message));
+                        rethrow(ME);
+                    end
+                else
+                    obj.Scope.start();
+                end
                 fprintf('Sending pulses under offset current = %E A\n', P.IOffset);
                 obj.PulseGenerator.run();
                 if blockMode

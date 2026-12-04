@@ -57,6 +57,8 @@ classdef FindSteadyState < TestModes.BaseMode
       maxLength               BBZS extrapolated stable run length.
       converged / stableBatchCount / terminationReason distinguish acceptance
       from iteration exhaustion; sequence.convergence saves each BBZS decision.
+      sequence.waveformTransfer/waveformPreamble retain successful transfer
+      metadata and any identity-verified stored-download recovery.
       predictedSequence       final BBZS prediction.
 
     PLOTS
@@ -261,6 +263,12 @@ classdef FindSteadyState < TestModes.BaseMode
                         obj.Results.set(waveformTransfer=obj.Scope.LastWaveformTransfer);
                     end
                     rethrow(ME);
+                end
+                if isfield(waveforms,'waveformTransfer')
+                    obj.Results.sequence(idx).waveformTransfer=waveforms.waveformTransfer;
+                end
+                if isfield(waveforms,'waveformPreamble')
+                    obj.Results.sequence(idx).waveformPreamble=waveforms.waveformPreamble;
                 end
                 if blockMode && isfield(obj.PulseGenerator.CachedALWG,'gateSafety')
                     obj.Results.sequence(idx).gateSafety=obj.PulseGenerator.CachedALWG.gateSafety;

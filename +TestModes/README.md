@@ -597,3 +597,7 @@ in mV with its acceptance band, independently scaled applied offset-conductance
 or back-voltage history, captured frame count and explicit termination status.
 Their ranges follow measured data rather than the full ADC cap, so millivolt
 settling and servo saturation remain visible. The subtitle reports the last raw-envelope range; full extrema remain saved.
+
+FindSteadyState also retains each successful waveform preamble and transfer
+metadata in sequence, including any identity-verified stored-download recovery.
+SampleTransient retains the same diagnostics under actualScope.

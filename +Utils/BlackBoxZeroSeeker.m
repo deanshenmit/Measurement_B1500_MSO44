@@ -78,6 +78,10 @@ classdef BlackBoxZeroSeeker < handle
         AND max_valid_length > target_length
       OR iteration >= max_steps.
 
+    LastStep records natural convergence separately from max_steps, with
+    iteration, residual feature, physical check, length, gain and used/next input.
+    These diagnostics leave the feedback law unchanged.
+
     refresh_step_limit()  resets Iteration so the trust region opens up
                           again — call between distinct experiment phases
                           if you reuse the same seeker.
@@ -91,6 +95,7 @@ classdef BlackBoxZeroSeeker < handle
         YLimit          % Absolute physical limit of the y output sensor
         MaxStepSize     % Trust Region: Max change in x per block
         MaxSteps        % Maximum allowed iterations to prevent dead loops
+        LastStep = struct() % Read-only-by-contract diagnostics: converged vs iteration limit
         PlantDirection  % Fixed sign of the system gain (1 for positive, -1 for negative)
         
         % --- New Control Parameters ---
@@ -264,6 +269,15 @@ classdef BlackBoxZeroSeeker < handle
                 next_x = target_x0;
             end
             
+            reason='running';
+            converged=is_done && abs(y_feature)<=obj.Threshold && is_physically_close && ...
+                obj.Iteration>3 && ~isnan(max_valid_length) && max_valid_length>obj.TargetLength;
+            if converged, reason='converged';
+            elseif is_done, reason='max_steps'; end
+            obj.LastStep=struct(iteration=obj.Iteration,converged=converged, ...
+                reason=reason,feature=y_feature,physicallyClose=is_physically_close, ...
+                maxLength=max_valid_length,gain=obj.EstimatedGain,used=x_curr,next=next_x);
+
             % Save state for the next step
             obj.PrevX = x_curr;
             obj.PrevYFeature = y_feature;

@@ -23,7 +23,12 @@ classdef FindSteadyState < TestModes.BaseMode
                 sample_rate 1e6, FastFrame_count 300, all_frames.
       Servo:    target_length 300, error_threshold 2e-3 (V),
                 conductance_start_point 2500e-6 (S),
-                is_resetting false, max_steps 20.
+                is_resetting false, max_steps 20, min_steps 4, stable_batches 1.
+      Acceptance requires stable_batches consecutive natural BBZS convergence
+      checks at/after min_steps with finite, unclipped raw envelopes;
+      reaching max_steps is NOT convergence.
+      Consecutive checks hold the naturally converged offset; a failed check
+      resets the streak and resumes feedback. Total iterations stay bounded.
       conductance_ref NaN (S): optional SetConductance preconditioning
       before EVERY run. Actual final steady conductance may differ from ref.
       .SetConductance.* configures coarse tolerance, pulses and readout.
@@ -50,12 +55,15 @@ classdef FindSteadyState < TestModes.BaseMode
       conductance             -currentOffset / VRead (S).
       voltageScale            final vertical_scale (V/div).
       maxLength               BBZS extrapolated stable run length.
+      converged / stableBatchCount / terminationReason distinguish acceptance
+      from iteration exhaustion; sequence.convergence saves each BBZS decision.
       predictedSequence       final BBZS prediction.
 
     PLOTS
-      plotResults: dual-axis. Left red = voltage envelope + predicted,
-                  right blue = -current_offset (μA). Per-iteration
-                  segments concatenated.
+      plotResults: actual residual scope voltage (mV), raw-envelope summary and
+      +/-error threshold on the left; offset conductance estimate (uS) on
+      the independent right axis. Counts/status remain visible. Older records
+      without VRead show cancellation current (uA) on the right.
     %}
 
     properties
@@ -89,6 +97,8 @@ classdef FindSteadyState < TestModes.BaseMode
                 error_threshold = 2e-3, ... % V
                 is_resetting = false, ... % if resetting BBZS every run
                 max_steps = 20, ... number of steps allowed maximum
+                min_steps = 4, ... minimum observed batches before acceptance
+                stable_batches = 1, ... consecutive naturally converged batches
                 acquisition_timeout_margin = 30 ... s, after block SPGU completion
             );
             defaults.global = struct( ...
@@ -126,6 +136,8 @@ classdef FindSteadyState < TestModes.BaseMode
             % RUN Execution loop
             [P, G] = obj.getParam();
             validateattributes(P.min_vertical_scale,{'numeric'},{'scalar','real','finite','positive'});
+            validateattributes(P.min_steps,{'numeric'},{'scalar','integer','positive','<=',P.max_steps});
+            validateattributes(P.stable_batches,{'numeric'},{'scalar','integer','positive','<=',P.max_steps});
             blockMode=isa(obj.PulseGenerator,'TestModes.PulseTrainDescVBlock');
             if blockMode
                 BP=obj.PulseGenerator.getParam();
@@ -194,9 +206,11 @@ classdef FindSteadyState < TestModes.BaseMode
 
             % Start Measurement
             is_done = false;
-            idx = 0;
+            idx = 0; stableCount=0; converged=false;
             obj.Results.set( ...
-                TIAGain = G.TIA_gain, ...
+                TIAGain = G.TIA_gain,VRead=P.VRead,errorThreshold=P.error_threshold, ...
+                targetLength=P.target_length,requiredStableBatches=P.stable_batches, ...
+                minimumSteps=P.min_steps, ...
                 sequence = struct() ...
             );
             while ~is_done
@@ -261,6 +275,20 @@ classdef FindSteadyState < TestModes.BaseMode
 
                 [next_x, is_done, target_x, predicted_y_seq, ...
                     max_valid_length] = obj.BBZS.step(y_sequence, y_limit);
+                status=obj.BBZS.LastStep;
+                clipped=any(~isfinite(y_boundary),'all') || any(abs(y_boundary)>=.98*y_limit,'all');
+                obj.Results.sequence(idx).scopeClipped=clipped;
+                if status.converged && ~clipped && idx>=P.min_steps, stableCount=stableCount+1;
+                else, stableCount=0; end
+                converged=stableCount>=P.stable_batches;
+                is_done=converged || idx>=P.max_steps;
+                % Natural BBZS convergence holds the offset while subsequent
+                % batches independently verify stability; never reset the budget.
+                if ~is_done, target_x=NaN; end
+                obj.Results.sequence(idx).convergence=status;
+                obj.Results.sequence(idx).stableBatchCount=stableCount;
+                fprintf('Steady verification %d/%d: length=%g, stable=%d/%d, residual=%g V.\n', ...
+                    idx,P.max_steps,max_valid_length,stableCount,P.stable_batches,status.feature);
                 P.IOffset = next_x / G.TIA_gain;
                 y_span = max(y_boundary(:,2)) - min(y_boundary(:,1));
                 y_max = max(abs(y_sequence)) + y_span;
@@ -274,10 +302,17 @@ classdef FindSteadyState < TestModes.BaseMode
                 conductance = - target_x / (G.TIA_gain * P.VRead), ...
                 voltageScale = P.vertical_scale, ...
                 maxLength = max_valid_length, ...
-                predictedSequence = predicted_y_seq ...
+                predictedSequence = predicted_y_seq, ...
+                converged=converged,stableBatchCount=stableCount, ...
+                terminationReason=string(status.reason) ...
             );
 
-            fprintf('Steady state found!\n');
+            if converged
+                fprintf('Steady state verified.\n');
+            else
+                obj.Results.terminationReason='max_steps_unconverged';
+                fprintf('Steady state NOT verified: iteration budget exhausted.\n');
+            end
             fprintf('Steady state offset current = %E A\n', obj.Results.currentOffset);
             fprintf('Steady state conductance = %E S\n', obj.Results.conductance);
             if ~isnan(obj.Results.maxLength)
@@ -333,176 +368,68 @@ classdef FindSteadyState < TestModes.BaseMode
     
     methods (Static)
         function plotResults(ax, results)
-            % plotResults visualizes the measurement and predicted sequences.
-            % It handles both segmented sequences and single-point concatenation modes.
-            
-            % --- Step 1: Pre-check ---
-            numSeq = length(results.sequence);
-            if numSeq == 0
-                return; % Guard against empty results
-            end
-            
-            tiaGain = results.TIAGain;
-            
-            % Check if this is the special case where sequence length is 1
-            isSinglePointMode = isscalar(results.sequence(1).voltageSequence);
-            
-            % Check if predicted sequence data exists
-            hasPredicted = isfield(results, 'currentOffset') && ~isempty(results.currentOffset);
-            
-            % Define colors
-            colorSeq = 'r';
-            colorBound = [0.75, 0.0, 0.0]; % Dark Red
-            colorCap = [1.0, 0.5, 0.5];    % Light Red
-            colorOffset = 'b';
-            
-            % --- Step 2: Plot Left Axis (Voltage) ---
-            yyaxis(ax, 'left');
-            hold(ax, 'on');
-            ax.YColor = 'r';
-            
-            startX = 0; % Global X-axis tracker
-            
-            if isSinglePointMode
-                % Concatenate all single points into continuous arrays
-                vOff = -[results.sequence.currentOffset] * tiaGain;
-                totalSeq = [results.sequence.voltageSequence] + vOff;
-                totalCapU = [results.sequence.voltageCap] + vOff;
-                totalCapL = -[results.sequence.voltageCap] + vOff;
-                totalBnd = vertcat(results.sequence.voltageBoundary).' + vOff;
-                totalBndU = totalBnd(2, :);
-                totalBndL = totalBnd(1, :);
-
-                % Pre-calculate the global min and max of (voltageCap + offset)
-                minCapTotal = min(totalCapL);
-                maxCapTotal = max(totalCapU);
-                
-                xRange = startX : (startX + numSeq - 1);
-                plot(ax, xRange, totalCapU, '-', 'Color', colorCap, 'LineWidth', 1);
-                plot(ax, xRange, totalCapL, '-', 'Color', colorCap, 'LineWidth', 1);
-                plot(ax, xRange, totalBndU, '-', 'Color', colorBound, 'LineWidth', 2);
-                plot(ax, xRange, totalBndL, '-', 'Color', colorBound, 'LineWidth', 2);
-                plot(ax, xRange, totalSeq, '-', 'Color', colorSeq, 'LineWidth', 3);
-                
-                startX = numSeq;
-            else
-                minCapTotal = inf;
-                maxCapTotal = -inf;
-                % Plot segment by segment (disconnected lines)
-                for i = 1:numSeq
-                    vOff = -results.sequence(i).currentOffset * tiaGain;
-                    vCap = results.sequence(i).voltageCap;
-                    len = length(results.sequence(i).voltageSequence);
-                    xRange = startX : (startX + len - 1);
-
-                    % Pre-calculate the global min and max of (voltageCap + offset)
-                    minCapTotal = min(minCapTotal, -vCap + vOff);
-                    maxCapTotal = max(maxCapTotal, vCap + vOff);
-                    
-                    % Ensure they are row vectors for consistent plotting
-                    vSeq = results.sequence(i).voltageSequence(:)' + vOff;
-                    capU = repmat(vCap + vOff, 1, len);
-                    capL = repmat(-vCap + vOff, 1, len);
-                    bndL = results.sequence(i).voltageBoundary(:,1) + vOff;
-                    bndU = results.sequence(i).voltageBoundary(:,2) + vOff;
-                    
-                    plot(ax, xRange, capU, '-', 'Color', colorCap, 'LineWidth', 1);
-                    plot(ax, xRange, capL, '-', 'Color', colorCap, 'LineWidth', 1);
-                    plot(ax, xRange, bndU, '-', 'Color', colorBound, 'LineWidth', 2);
-                    plot(ax, xRange, bndL, '-', 'Color', colorBound, 'LineWidth', 2);
-                    plot(ax, xRange, vSeq, '-', 'Color', colorSeq, 'LineWidth', 3);
-                    
-                    startX = startX + len;
+            if ~isfield(results,'sequence') || isempty(results.sequence) || ...
+                    ~isfield(results.sequence,'voltageSequence'), return; end
+            Q=results.sequence; color=[.8 .15 .1]; controlColor=[.05 .3 .75];
+            yyaxis(ax,'left'); hold(ax,'on'); pos=0; lastResidual=NaN;
+            meanHandle=[]; measured=[]; envelope=[NaN NaN];
+            for k=1:numel(Q)
+                y=Q(k).voltageSequence(:)*1e3;
+                if isempty(y), continue; end
+                x=pos+(1:numel(y)); boundary=Q(k).voltageBoundary*1e3;
+                if size(boundary,1)==numel(y) && size(boundary,2)==2
+                    envelope=[min(boundary(:)) max(boundary(:))];
                 end
+                h=plot(ax,x,y,'Color',color,'LineStyle','-','Marker','none','LineWidth',1.3,'DisplayName','Measured residual');
+                if isempty(meanHandle), meanHandle=h; else, h.HandleVisibility='off'; end
+                if k>1 && numel(Q)<=20, xline(ax,pos+.5,':','HandleVisibility','off'); end
+                lastResidual=mean(y,'omitnan'); measured=[measured;y]; pos=pos+numel(y); %#ok<AGROW>
             end
-            
-            % Plot Predicted Sequence (Left Axis)
-            if hasPredicted
-                vOffPred = -results.currentOffset * tiaGain;
-                vCapPred = results.voltageScale * 5;
-                lenPred = length(results.predictedSequence);
-                xRangePred = startX : (startX + lenPred - 1);
-                
-                vSeqPred = results.predictedSequence(:)' + vOffPred;
-                capUPred = repmat(vCapPred + vOffPred, 1, lenPred);
-                capLPred = repmat(-vCapPred + vOffPred, 1, lenPred);
-
-                % Include predicted cap in global min/max calculation if it exists
-                minCapTotal = min(minCapTotal, -vCapPred + vOffPred);
-                maxCapTotal = max(maxCapTotal, vCapPred + vOffPred);
-                
-                if lenPred == 1
-                    % Plot as diamond markers for single-point prediction
-                    plot(ax, xRangePred, capUPred, 'd', 'Color', colorCap,...
-                        'MarkerSize', 8, 'MarkerFaceColor', colorCap);
-                    plot(ax, xRangePred, capLPred, 'd', 'Color', colorCap,...
-                        'MarkerSize', 8, 'MarkerFaceColor', colorCap);
-                    plot(ax, xRangePred, vSeqPred, 'rd', 'MarkerSize', 8, ...
-                        'MarkerFaceColor', colorSeq);
+            if isfield(results,'errorThreshold')
+                yline(ax,results.errorThreshold*1e3,'--','Color',[.4 .4 .4],'HandleVisibility','off');
+                yline(ax,-results.errorThreshold*1e3,'--','Color',[.4 .4 .4],'HandleVisibility','off');
+            end
+            yline(ax,0,':','HandleVisibility','off');
+            if isfield(results,'errorThreshold'), measured=[measured;[-1;1]*results.errorThreshold*1e3]; end
+            measured=measured(isfinite(measured));
+            if ~isempty(measured)
+                low=min(measured); high=max(measured); pad=max(.1,.08*(high-low));
+                ylim(ax,[low-pad high+pad]);
+            end
+            ylabel(ax,'Residual scope voltage (mV)','Interpreter','none'); ax.YColor=color;
+            yyaxis(ax,'right'); hold(ax,'on'); pos=0;
+                if isfield(results,'VRead') && results.VRead~=0
+                    values=-[Q.currentOffset]/results.VRead*1e6;
+                    label='Offset estimate G (uS)';
                 else
-                    % Plot as dashed lines for multi-point prediction (No boundaries)
-                    plot(ax, xRangePred, capUPred, '--', 'Color', colorCap,...
-                        'LineWidth', 1);
-                    plot(ax, xRangePred, capLPred, '--', 'Color', colorCap,...
-                        'LineWidth', 1);
-                    plot(ax, xRangePred, vSeqPred, '--', 'Color', colorSeq,...
-                        'LineWidth', 3);
+                    values=-[Q.currentOffset]*1e6; label='Offset cancellation (uA)';
                 end
+            for k=1:numel(Q)
+                n=numel(Q(k).voltageSequence); if n==0, continue; end
+                h=plot(ax,pos+(1:n),repmat(values(k),1,n),'Color',controlColor,'LineStyle','-','Marker','none','LineWidth',1.5);
+                if k==1, h.DisplayName='Applied control'; else, h.HandleVisibility='off'; end
+                pos=pos+n;
             end
-            
-            % Apply custom Y-limits for the Left Axis
-            [minY, maxY] = Utils.Visualization.getSmartBounds(minCapTotal, maxCapTotal);
-            ylim(ax, [minY, maxY]);
-            ylabel(ax, 'Voltage output before offsetting [V]', 'Interpreter',...
-                'latex', 'Color', 'r');
-            
-            
-            % --- Step 3: Plot Right Axis (Current Offset) ---
-            yyaxis(ax, 'right');
-            ax.YColor = 'b';
-            startX = 0; % Reset X-axis tracker
-            
-            if isSinglePointMode
-                totalCurr = zeros(1, numSeq);
-                for i = 1:numSeq
-                    totalCurr(i) = results.sequence(i).currentOffset * 1e6;
-                end
-                xRange = startX : (startX + numSeq - 1);
-                plot(ax, xRange, -totalCurr, '-', 'Color', colorOffset,...
-                    'LineWidth', 3);
-                startX = numSeq;
-            else
-                for i = 1:numSeq
-                    len = length(results.sequence(i).voltageSequence);
-                    xRange = startX : (startX + len - 1);
-                    curr = repmat(results.sequence(i).currentOffset * 1e6, 1, len);
-                    plot(ax, xRange, -curr, '-', 'Color', colorOffset, 'LineWidth', 3);
-                    startX = startX + len;
-                end
+            finiteValues=values(isfinite(values));
+            if ~isempty(finiteValues)
+                low=min(finiteValues); high=max(finiteValues);
+                pad=max(.01,.05*max([abs(low),abs(high),high-low]));
+                ylim(ax,[low-pad high+pad]);
             end
-            
-            % Plot Predicted Current (Right Axis)
-            if hasPredicted
-                currPred = repmat(results.currentOffset * 1e6, 1, lenPred);
-                xRangePred = startX : (startX + lenPred - 1);
-                
-                if lenPred == 1
-                    plot(ax, xRangePred, -currPred, 'd', 'Color', colorOffset,...
-                        'MarkerSize', 8, 'LineWidth', 3, 'MarkerFaceColor', colorOffset);
-                else
-                    plot(ax, xRangePred, -currPred, '--', 'Color', colorOffset,...
-                        'LineWidth', 3);
-                end
+            ylabel(ax,label,'Interpreter','latex'); ax.YColor=controlColor;
+            xlabel(ax,'Captured frame number (batch boundaries dotted)','Interpreter','none');
+            if pos>1, xlim(ax,[1 pos]); end
+            state='conditioning';
+            if isfield(results,'maxLength') && ~isfield(results,'converged'), state='legacy result'; end
+            if isfield(results,'converged')
+                if results.converged, state='verified'; else, state='unconverged'; end
             end
-            
-            % Sync Right Y-limits directly based on the Left Y-limits
-            yLimRight = [minY, maxY] / (1e-6 * tiaGain);
-            ylim(ax, yLimRight);
-            ylabel(ax, 'Inversed Offset current [$\mu$A]', 'Interpreter', 'latex', 'Color', 'b');
-            
-            % --- Formatting ---
-            xlabel(ax, 'Number of sequence', 'Interpreter', 'latex');
-            hold(ax, 'off');
+            if isfield(results,'maxLength'), state=sprintf('%s | valid length %.0f frames',state,results.maxLength); end
+            title(ax,sprintf('Steady state: %s | %d batches',state,numel(Q)),'Interpreter','none');
+            subtitle(ax,sprintf('Last mean %.3f mV | raw envelope [%.1f, %.1f] mV | dashed: acceptance band', ...
+                lastResidual,envelope),'Interpreter','none');
+            grid(ax,'on'); legend(ax,'show','Location','best','Interpreter','none');
+            hold(ax,'off'); yyaxis(ax,'left'); hold(ax,'off');
         end
     end
 end

@@ -453,6 +453,15 @@ and raw standard deviation remain available; quality thresholds are unchanged
 but apply to bin-mean stability when bins are used. Current main_exp also starts
 servo/source acquisitions at50mV/div after a20mV/div capture clipped3/100 frames.
 
+`PulseParamServo.self.feedback_gain` is the signed initial scope-voltage gain
+with respect to the tuned parameter (default+1e-4 preserves prior behavior).
+Use a measured negative value for an inverting response, retaining the same
+BBZS/MPC equations, trust region, error threshold and parameter bounds. The
+controller pins its direction: a wrong sign clips observed gradients toward
+zero instead of learning the opposite sign. Results save the selected gain
+and direction. RetentionAdaptive uses this setting for preparation and later
+source feedback; it does not change VRead or pulse timing to reverse feedback.
+
 Before source collection, only the smallest window gets gate acquisitions per V_meas; its batch policy
 is also used, and terminal gate shots recondition individually. Gate data are
 separate, never extrapolated or automatically subtracted from long source
@@ -572,3 +581,19 @@ The mode prints/saves sweepTiming before starting and saves measurementWait
 an error to the existing emergency cleanup. No automatic XE retry occurs after
 a failed read. B1500 temporarily applies the wait budget and restores the prior
 VISA timeout afterward; other operations retain their normal timeout.
+
+The current dashboard tightens FindSteadyState from a30-frame extrapolation to
+1000 frames, with1mV residual threshold, at least8 observed batches and3
+consecutive natural convergence checks (maximum60 batches per attempt). Reaching
+an iteration limit is saved as unconverged and cannot establish G_ss. A failed
+check resets the stable streak; acquisition/transfer exceptions stop immediately.
+During initial back preparation, an actually measured bound that fails convergence
+returns early for preset + FindSteadyState and a fresh local G_ss/controller.
+The fixed initial reference is preserved. Five servo runs allow at most four
+such recoveries; preparation.runs/recoveries retain references and all outcomes.
+
+FindSteadyState and block-servo monitors now show actual residual scope voltage
+in mV with its acceptance band, independently scaled applied offset-conductance
+or back-voltage history, captured frame count and explicit termination status.
+Their ranges follow measured data rather than the full ADC cap, so millivolt
+settling and servo saturation remain visible. The subtitle reports the last raw-envelope range; full extrema remain saved.

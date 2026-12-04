@@ -262,3 +262,12 @@ behind unread data. Successful output adds `waveformTransfer` (requested frames,
 query count, bytes per frame, read chunk size and timeout); calibration/time axes
 are unchanged. Offline transport tests cover the full100 x125000 transfer,
 fragmentation, embedded LF, reordered/duplicate/summary frames and corrupt replies.
+
+Binary frame selection now waits for `*OPC?` before `CURVe?`. Native TCP also
+records stopped FastFrame state, count, record length and ALL real timestamps.
+After a binary transfer failure it closes the socket, reconnects without
+`CLEAR`, and allows one complete download only when that entire capture identity
+is unchanged. A changed capture or second failure aborts; it never re-arms or
+re-fires. `waveformTransfer.readRecovery` retains both failure and identity proof.
+Injected/offline transports retain single-attempt behavior unless a reconnect
+factory is supplied explicitly. See driver payload for the complete contract.

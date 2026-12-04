@@ -23,8 +23,12 @@ classdef PulseParamServo < TestModes.BaseMode
       Servo:    target_length 300       BBZS convergence requirement.
                 conductance 2.41e-3     used to set IOffset = -G*VRead.
                 error_threshold 5e-3    BBZS y-tolerance (V).
+                feedback_gain 1e-4     signed initial d(scope V)/d(parameter).
+                                      Negative values select an inverting plant.
                 max_steps 20.
                 is_resetting false      reset BBZS each call?
+                stop_at_bound false     block path returns after an actually
+                                        measured bound fails convergence.
                 field_name 'V_back'     parameter to tune.
                 name_display '$V_{back}$ [V]'   plot legend.
                 start_point -2.4 / lower_bound -3 / upper_bound 0.
@@ -42,31 +46,36 @@ classdef PulseParamServo < TestModes.BaseMode
         .parameterNext      Servo value for next iteration.
       paramTarget        converged Servo value.
       maxLength          BBZS-extrapolated stable run-length (frames).
+      Block path: converged / terminationReason distinguish natural convergence,
+      max_steps and bound_unconverged; sequence.convergence preserves diagnostics.
+      The parent may recondition/update G_ss after bound_unconverged, never
+      automatically retrying an acquisition/transfer failure.
       predictedSequence  final BBZS-predicted y trajectory.
 
     PLOTS
-      plotResults: dual-axis. Left red = voltage trace + envelope +
-                  predicted (light red), right blue = parameter Servo
-                  history. Concatenates per-iteration segments.
+      plotResults: actual end-at-base residual (mV), raw-envelope summary and
+      +/-error threshold on the left; independently scaled applied parameter
+      history on the right. The measured sequence is separate from forecasts;
+      title reports stop reason and extrapolated length when available.
 
     BLOCK ACQUISITION
       PulseTrainDescVBlock uses nested SampleTransient real-frame acquisition,
       actual timebase/rearm guard and guarded post-back V_base mean voltages.
       It runs the COMPLETE original BBZS loop to its normal stop condition;
-      createFeedback/controller constants are unchanged. Raw captures live under
+      BBZS control laws/trust regions are unchanged; feedback_gain selects the
+      plant direction with the original positive default. Raw captures live under
       PulseParamServo/SampleTransient; sequence records link captureRun and timing.
       Only V_back is supported in this branch; legacy acquisition is unchanged.
 
     SHARED FEEDBACK
       createFeedback(P) returns the same BBZS/MPC controller used internally.
       P supplies start_point/lower_bound/upper_bound/all_frames/error_threshold/
-      max_steps/target_length; voltage errors and limits remain in scope volts.
+      max_steps/target_length/feedback_gain; errors and limits remain in scope volts.
 
     GOTCHAS
-      - field_name must yield a *positive* gradient w.r.t. the scope
-        output sign (BBZS assumes positive plant). If the device
-        reverses polarity, set conductance / VRead with appropriate
-        signs so dy/dx remains positive.
+      - feedback_gain sign must match the measured local plant response.
+        BBZS pins this direction; a wrong sign clips observed gradients toward
+        zero and can drive the parameter to a bound. Save/inspect direction.
     %}
 
     properties
@@ -96,9 +105,11 @@ classdef PulseParamServo < TestModes.BaseMode
                 all_frames = true, ... 
                 conductance = 2.41e-3, ... % S
                 error_threshold = 5e-3, ... % V
+                feedback_gain = 1e-4, ... % signed scope-voltage / tuned-parameter gain
                 max_steps = 20, ... 
                 is_resetting = false, ... % if resetting BBZS every run
-                field_name = 'V_back', ... % must yield positive gradient to oscilloscope output
+                stop_at_bound = false, ... % block path: return for parent G_ss refresh
+                field_name = 'V_back', ...
                 name_display = '$V_{back}$ [V]', ...
                 start_point = 0, ... 
                 lower_bound = -3, ... 
@@ -153,6 +164,7 @@ classdef PulseParamServo < TestModes.BaseMode
             else
                 obj.BBZS.refresh_step_limit();
             end
+            obj.Results.set(feedbackGain=P.feedback_gain,feedbackDirection=obj.BBZS.PlantDirection);
 
             % Initialize SMU
             obj.B1500.initialize_SMU([G.D, G.Offset_channel], P.toStruct());
@@ -267,12 +279,15 @@ classdef PulseParamServo < TestModes.BaseMode
             width=BP.meas_t_pulse;
             if P.is_resetting || isempty(obj.BBZS), obj.initialize_BBZS();
             else, obj.BBZS.refresh_step_limit(); end
+            obj.Results.set(feedbackGain=P.feedback_gain,feedbackDirection=obj.BBZS.PlantDirection);
             obj.Transient.update_parameter(mode='source',conductance=P.conductance,VRead=P.VRead, ...
                 chIdx=P.chIdx,vertical_scale=P.vertical_scale,sample_rate=P.sample_rate, ...
                 FastFrame_count=P.FastFrame_count,all_frames=true,skip_init_shutdown=false, ...
                 ADCIntMode=P.ADCIntMode,ADCFactor=P.ADCFactor,IRange=P.IRange, ...
                 VRange=P.VRange,VComp=P.VComp,vertical_reference_peak=NaN,vertical_reference_window=NaN);
-            obj.Results.set(voltageCap=5*P.vertical_scale,paramDisplay=P.name_display,sequence=struct([]));
+            obj.Results.set(voltageCap=5*P.vertical_scale,paramDisplay=P.name_display, ...
+                errorThreshold=P.error_threshold,lowerBound=P.lower_bound,upperBound=P.upper_bound, ...
+                targetLength=P.target_length,sequence=struct([]));
             done=false; idx=0;
             while ~done
                 idx=idx+1;
@@ -284,16 +299,23 @@ classdef PulseParamServo < TestModes.BaseMode
                 y=mean(volts,1)'; boundary=[min(volts,[],1);max(volts,[],1)]';
                 used=P.Servo; cap=R.voltageCap;
                 [P.Servo,done,target,predicted,length]=obj.BBZS.step(y,cap);
+                status=obj.BBZS.LastStep;
+                reason=status.reason;
+                if P.stop_at_bound && TestModes.PulseParamServo.needsSteadyRefresh(P,used,status)
+                    done=true; target=used; P.Servo=used; reason='bound_unconverged';
+                end
                 item=struct(voltageSequence=y,voltageBoundary=boundary,parameterServo=used, ...
                     predictedSequence=predicted,parameterNext=P.Servo,captureRun=idx, ...
-                    triggerSafety=R.triggerSafety,timeAlignment=R.timeAlignment);
+                    triggerSafety=R.triggerSafety,timeAlignment=R.timeAlignment,convergence=status, ...
+                    terminationReason=reason);
                 if idx==1, obj.Results.sequence=item;
                 else, obj.Results.sequence(idx)=item; end
                 obj.Results.voltageCap=cap;
                 obj.PulseGenerator.update_parameter(P.field_name,P.Servo);
                 obj.saveData(); obj.updateMonitor();
             end
-            obj.Results.set(paramTarget=target,maxLength=length,predictedSequence=predicted);
+            obj.Results.set(paramTarget=target,maxLength=length,predictedSequence=predicted, ...
+                converged=status.converged,terminationReason=reason);
             obj.PulseGenerator.update_parameter(P.field_name,target);
             obj.updateMonitor(); obj.saveMonitor();
         end
@@ -321,123 +343,91 @@ classdef PulseParamServo < TestModes.BaseMode
     end
     
     methods (Static)
+        function yes=needsSteadyRefresh(P,used,status)
+            % Only a MEASURED bound, never merely a proposed next step.
+            tol=32*eps(max([1,abs(P.lower_bound),abs(P.upper_bound)]));
+            atBound=abs(used-P.lower_bound)<=tol || abs(used-P.upper_bound)<=tol;
+            acceptable=status.converged;
+            if all(isfield(status,{'physicallyClose','feature','maxLength'}))
+                acceptable=acceptable || (status.physicallyClose && ...
+                    abs(status.feature)<=P.error_threshold && status.maxLength>P.target_length);
+            end
+            yes=atBound && ~acceptable;
+        end
+
         function seeker=createFeedback(P)
-            % Shared ORIGINAL controller initialization, also used by RetentionAdaptive.
-            % No changes to Utils.BlackBoxZeroSeeker or its MPC/control constants.
+            % Shared controller with configurable signed gain; original positive default.
+            gain=1e-4;
+            if (isstruct(P) && isfield(P,'feedback_gain')) || ...
+                    (~isstruct(P) && isprop(P,'feedback_gain'))
+                gain=P.feedback_gain;
+            end
+            assert(isnumeric(gain) && isscalar(gain) && isreal(gain) && isfinite(gain) && gain~=0, ...
+                'PulseParamServo:FeedbackGain','feedback_gain must be a finite nonzero real scalar.');
             if P.all_frames, blockSize=100; else, blockSize=1; end
             seeker=Utils.BlackBoxZeroSeeker(P.start_point, ...
                 P.lower_bound,P.upper_bound,blockSize,P.error_threshold, ...
-                [],P.max_steps,'MPC',[],1e-4,P.target_length);
+                [],P.max_steps,'MPC',[],gain,P.target_length);
         end
     end
 
     methods (Static)
         function plotResults(ax, results)
-            % plotResults visualizes the measurement and predicted sequences.
-            % It handles both segmented sequences and single-point concatenation modes.
-            
-             % --- Step 1: Pre-check ---
-            numSeq = length(results.sequence);
-            if numSeq == 0
-                return; % Guard against empty results
-            end
-            
-            % Check if this is the special case where sequence length is 1
-            isSinglePointMode = isscalar(results.sequence(1).voltageSequence);
-            
-            % Define colors
-            colorSeq = 'r';
-            colorBound = [0.75, 0.0, 0.0]; % Dark Red    
-            colorPredicted = [1.0, 0.5, 0.5]; % Light Red
-            colorParam = 'b';
-            
-            % --- Step 2: Plot Left Axis (Voltage) ---
-            yyaxis(ax, 'left');
-            hold(ax, 'on');
-            ax.YColor = 'r';
-            
-            startX = 0; % Global X-axis tracker
-            
-            if isSinglePointMode
-                % Concatenate all single points into continuous arrays
-                totalSeq = [results.sequence.voltageSequence];
-                totalPredicted = [results.sequence.predictedSequence];
-                totalBnd = [results.sequence.voltageBoundary];
-                totalBndL = totalBnd(1,:);
-                totalBndU = totalBnd(2,:);
-                
-                xRange = startX : (startX + numSeq - 1);
-                plot(ax, xRange, totalBndL, '-', 'Color', colorBound, 'LineWidth', 2);
-                plot(ax, xRange, totalBndU, '-', 'Color', colorBound, 'LineWidth', 2);
-                plot(ax, xRange, totalSeq, '-', 'Color', colorSeq, 'LineWidth', 3);
-                plot(ax, xRange + 1, totalPredicted, '-', 'Color', colorPredicted, 'LineWidth', 3);
-                
-            else
-                % Plot segment by segment (disconnected lines)
-                for i = 1:numSeq
-                    len = length(results.sequence(i).voltageSequence);
-                    xRange = startX : (startX + len - 1);
-                    
-                    % Ensure they are row vectors for consistent plotting
-                    vSeq = results.sequence(i).voltageSequence(:)';
-                    vPredicted = results.sequence(i).predictedSequence(:)';
-                    bndL = results.sequence(i).voltageBoundary(:,1);
-                    bndU = results.sequence(i).voltageBoundary(:,2);
-                    
-                    plot(ax, xRange, bndU, '-', 'Color', colorBound, 'LineWidth', 2);
-                    plot(ax, xRange, bndL, '-', 'Color', colorBound, 'LineWidth', 2);
-                    plot(ax, xRange, vSeq, '-', 'Color', colorSeq, 'LineWidth', 3);
-                    plot(ax, xRange + len, vPredicted, '-', 'Color', colorPredicted, 'LineWidth', 3);
-                    
-                    startX = startX + len;
+            if ~isfield(results,'sequence') || isempty(results.sequence) || ...
+                    ~isfield(results.sequence,'voltageSequence'), return; end
+            Q=results.sequence; color=[.8 .15 .1]; controlColor=[.05 .3 .75];
+            yyaxis(ax,'left'); hold(ax,'on'); pos=0; lastResidual=NaN;
+            meanHandle=[]; measured=[]; envelope=[NaN NaN];
+            for k=1:numel(Q)
+                y=Q(k).voltageSequence(:)*1e3;
+                if isempty(y), continue; end
+                x=pos+(1:numel(y)); boundary=Q(k).voltageBoundary*1e3;
+                if size(boundary,1)==numel(y) && size(boundary,2)==2
+                    envelope=[min(boundary(:)) max(boundary(:))];
                 end
+                h=plot(ax,x,y,'Color',color,'LineStyle','-','Marker','none','LineWidth',1.3,'DisplayName','Measured residual');
+                if isempty(meanHandle), meanHandle=h; else, h.HandleVisibility='off'; end
+                if k>1 && numel(Q)<=20, xline(ax,pos+.5,':','HandleVisibility','off'); end
+                lastResidual=mean(y,'omitnan'); measured=[measured;y]; pos=pos+numel(y); %#ok<AGROW>
             end
-            
-            % Apply custom Y-limits for the Left Axis
-            yLimLeft = [-results.voltageCap, results.voltageCap];
-            ylim(ax, yLimLeft);
-            ylabel(ax, 'Voltage output [V]', 'Interpreter', 'latex', 'Color', 'r');
-                     
-            % --- Step 3: Plot Right Axis (Current Offset) ---
-            yyaxis(ax, 'right');
-            ax.YColor = 'b';
-            startX = 0; % Reset X-axis tracker
-            
-            totalServo = [results.sequence.parameterServo];
-            parameterNext = results.sequence(end).parameterNext;
-            totalParam = [totalServo, parameterNext];
-            minParam = min(totalParam);
-            maxParam = max(totalParam);
-
-            if isSinglePointMode
-                xRange = startX : (startX + numSeq);
-                plot(ax, xRange, totalParam, '-', 'Color', colorParam,...
-                    'LineWidth', 3);
-                plot(ax, startX + numSeq, parameterNext, 'd', 'Color', colorParam,...
-                    'MarkerSize', 8, 'LineWidth', 3, 'MarkerFaceColor', colorParam);
-            else
-                for i = 1:numSeq
-                    len = length(results.sequence(i).voltageSequence);
-                    xRange = startX : (startX + len - 1);
-                    servo = repmat(totalServo(i), 1, len);
-                    plot(ax, xRange, servo, '-', 'Color', colorParam, 'LineWidth', 3);
-                    startX = startX + len;
-                end
-
-                repeatNext = repmat(parameterNext, 1, len);
-                xRange = startX : (startX + len - 1);
-                plot(ax, xRange, repeatNext, '--', 'Color', colorParam, 'LineWidth', 3);
+            if isfield(results,'errorThreshold')
+                yline(ax,results.errorThreshold*1e3,'--','Color',[.4 .4 .4],'HandleVisibility','off');
+                yline(ax,-results.errorThreshold*1e3,'--','Color',[.4 .4 .4],'HandleVisibility','off');
             end
-            
-            
-            % Sync Right Y-limits directly based on the Left Y-limits
-            [minP, maxP] = Utils.Visualization.getSmartBounds(minParam, maxParam);
-            ylim(ax, [minP, maxP]);
-            ylabel(ax, results.paramDisplay, 'Interpreter', 'latex', 'Color', 'b');
-            
-            % --- Formatting ---
-            xlabel(ax, 'Number of sequence', 'Interpreter', 'latex');
-            hold(ax, 'off');
+            yline(ax,0,':','HandleVisibility','off');
+            if isfield(results,'errorThreshold'), measured=[measured;[-1;1]*results.errorThreshold*1e3]; end
+            measured=measured(isfinite(measured));
+            if ~isempty(measured)
+                low=min(measured); high=max(measured); pad=max(.1,.08*(high-low));
+                ylim(ax,[low-pad high+pad]);
+            end
+            ylabel(ax,'Residual scope voltage (mV)','Interpreter','none'); ax.YColor=color;
+            yyaxis(ax,'right'); hold(ax,'on'); pos=0;
+                values=[Q.parameterServo];
+                label=results.paramDisplay;
+            for k=1:numel(Q)
+                n=numel(Q(k).voltageSequence); if n==0, continue; end
+                h=plot(ax,pos+(1:n),repmat(values(k),1,n),'Color',controlColor,'LineStyle','-','Marker','none','LineWidth',1.5);
+                if k==1, h.DisplayName='Applied control'; else, h.HandleVisibility='off'; end
+                pos=pos+n;
+            end
+            finiteValues=values(isfinite(values));
+            if ~isempty(finiteValues)
+                low=min(finiteValues); high=max(finiteValues);
+                pad=max(.01,.05*max([abs(low),abs(high),high-low]));
+                ylim(ax,[low-pad high+pad]);
+            end
+            ylabel(ax,label,'Interpreter','latex'); ax.YColor=controlColor;
+            xlabel(ax,'Captured frame number (batch boundaries dotted)','Interpreter','none');
+            if pos>1, xlim(ax,[1 pos]); end
+            state='feedback';
+            if isfield(results,'terminationReason'), state=char(results.terminationReason); end
+            if isfield(results,'maxLength'), state=sprintf('%s | valid length %.0f frames',state,results.maxLength); end
+            title(ax,sprintf('Back servo: %s | %d batches',state,numel(Q)),'Interpreter','none');
+            subtitle(ax,sprintf('Last mean %.3f mV | raw envelope [%.1f, %.1f] mV | dashed: acceptance band', ...
+                lastResidual,envelope),'Interpreter','none');
+            grid(ax,'on'); legend(ax,'show','Location','best','Interpreter','none');
+            hold(ax,'off'); yyaxis(ax,'left'); hold(ax,'off');
         end
     end
 end

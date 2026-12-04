@@ -8,13 +8,14 @@ classdef MSO44_Controller < handle
       held in scope RAM and then bulk-downloaded.
 
     LIFECYCLE
-      ctor([transport, preserveData]) uses native tcpclient by default,
+      ctor([transport, preserveData, recoveryFactory]) uses native tcpclient by default,
                          ByteOrder=little-endian,
                          Timeout=5s, terminator LF. Optional InputBufferSize
                          is set to100MB only when an injected transport has it.
                          *CLS, CLEAR, HEADer OFF, DATa:ENCdg SRIBinary.
                          preserveData=true omits *CLS/CLEAR, preserving existing
-                         acquisitions for read-only download diagnostics. Default
+                         acquisitions for read-only download diagnostics. Optional
+                         recoveryFactory injects a replacement driver for offline tests. Default
                          false keeps normal experiment initialization unchanged.
       setVertical(ch, scale, offset, position, coupling, bandwidth)
                          CH<n> SCAle, OFFSet, POSition, COUPling, then
@@ -71,13 +72,23 @@ classdef MSO44_Controller < handle
       Payload/terminator reads use at most10s each within the >=120s frame budget;
       positive partial reads continue without another query. This avoids consuming
       the entire frame budget in one stalled large VISA read. Empty/failed reads
-      still abort; no CURVe retry or acquisition repeat is issued.
+      abort that connection; only the identity-verified stored-read recovery
+      described below can retry download. No acquisition repeat is issued.
       Native TCP polls NumBytesAvailable and requests only buffered bytes. VISA
       on remote R2026b does not support that property. Injected test/legacy
       transports without it retain bounded blocking reads. getWaveform refreshes
       real FastFrame state/count as well as record length before any transfer.
-      A short/malformed reply fails once with frame/phase/byte diagnostics;
-      no blind flush/re-query or partial-frame acceptance. Timeout is restored.
+      Each selected frame is synchronized with *OPC? before CURVe?. Native
+      stopped FastFrame reads capture all frame timestamps/count/length/state.
+      A binary failure closes the socket and allows ONE complete re-download
+      through a new connection, only after the identical stopped capture is
+      proven by the full timestamp identity. No CLEAR, start or pulses occur.
+      Recovery diagnostics/identity remain in waveformTransfer.readRecovery.
+      Live/non-FastFrame/unidentifiable or injected transports have no automatic
+      recovery unless an offline factory is explicitly supplied. A failed or
+      changed-identity recovery aborts, without acquisition retry.
+      A short/malformed reply carries frame/phase/byte diagnostics;
+      no blind flush or partial-frame acceptance. Timeout is restored.
       VISA timeout requests use whole seconds and change only when needed;
       elapsed-time checks enforce the frame budget without rounding-warning spam.
       Returns struct array (one element per channel) with fields:
@@ -135,9 +146,14 @@ classdef MSO44_Controller < handle
         );
         Connected = false;
         PollAvailableBytes = false;
+        StoredReadRecoveryFactory = [] % Native stopped-capture reconnect; injectable offline.
     end
     
     methods (Static)
+        function yes=sameCapture(before,after)
+            yes=before.recoverable && after.recoverable && isequal(before,after);
+        end
+
         function value=roundHorizontalScale(minimum)
             % Standard1-2-5 seconds/div, always up to cover the requested interval.
             value=Drivers.MSO44_Controller.preferredCeiling(minimum,[1 2 5 10]);
@@ -163,10 +179,14 @@ classdef MSO44_Controller < handle
     end
 
     methods
-        function obj = MSO44_Controller(transport,preserveData)
+        function obj = MSO44_Controller(transport,preserveData,recoveryFactory)
             % Initializing
             if nargin<2, preserveData=false; end
             validateattributes(preserveData,{'logical','numeric'},{'scalar','binary'});
+            if nargin<1 || isempty(transport)
+                obj.StoredReadRecoveryFactory=@()Drivers.MSO44_Controller([],true);
+            end
+            if nargin>=3, obj.StoredReadRecoveryFactory=recoveryFactory; end
             obj.ResourceID = 'TCPIP0::18.25.5.255::4000::SOCKET';
             if nargin<1 || isempty(transport)
                 try
@@ -575,7 +595,60 @@ classdef MSO44_Controller < handle
 
         end
 
-        function results = getWaveform(obj, chIndices, frameIndices)
+        function results = getWaveform(obj,chIndices,frameIndices)
+            if nargin<3, frameIndices=[]; end
+            factory=obj.StoredReadRecoveryFactory;
+            if isempty(factory)
+                results=obj.getWaveformOnce(chIndices,frameIndices); return;
+            end
+            identity=obj.captureIdentity();
+            % Only frozen FastFrame acquisitions with real timestamps can be
+            % recovered. A live/ordinary capture retains the single-read path.
+            if ~identity.recoverable
+                results=obj.getWaveformOnce(chIndices,frameIndices); return;
+            end
+            try
+                results=obj.getWaveformOnce(chIndices,frameIndices);
+                assert(Drivers.MSO44_Controller.sameCapture(identity,obj.captureIdentity()), ...
+                    'MSO44:CaptureChanged','Capture changed during download; refusing mixed data.');
+                recovery=struct(attempted=false,complete=true,captureIdentity=identity);
+            catch original
+                if ~strcmp(original.identifier,'MSO44:WaveformTransferFailed'), rethrow(original); end
+                failed=obj.LastWaveformTransfer;
+                obj.disconnect(); % Never send commands into a pending binary response.
+                replacement=[];
+                try
+                    replacement=factory();
+                    replacement.StoredReadRecoveryFactory=[]; % One reconnect only.
+                    after=replacement.captureIdentity();
+                    assert(Drivers.MSO44_Controller.sameCapture(identity,after), ...
+                        'MSO44:CaptureChanged','Stored capture identity changed; refusing read recovery.');
+                    fprintf('MSO44: reconnecting to download the SAME stopped capture; no acquisition repeated.\n');
+                    results=replacement.getWaveform(chIndices,frameIndices);
+                    assert(Drivers.MSO44_Controller.sameCapture(identity,replacement.captureIdentity()), ...
+                        'MSO44:CaptureChanged','Capture changed during recovery download.');
+                    obj.VisaObj=replacement.VisaObj; obj.Connected=replacement.Connected;
+                    obj.PollAvailableBytes=replacement.PollAvailableBytes;
+                    obj.AcqState=replacement.AcqState;
+                    obj.LastWaveformTransfer=replacement.LastWaveformTransfer;
+                    replacement.Connected=false; % Ownership transferred to this driver.
+                    recovery=struct(attempted=true,complete=true,captureIdentity=identity, ...
+                        originalFailure=struct(identifier=original.identifier,message=original.message), ...
+                        failedTransfer=failed,verifiedIdentity=after);
+                catch second
+                    if ~isempty(replacement), replacement.disconnect(); end
+                    obj.LastWaveformTransfer=failed;
+                    obj.LastWaveformTransfer.readRecovery=struct(attempted=true,complete=false, ...
+                        captureIdentity=identity,identifier=second.identifier,message=second.message);
+                    failure=MException('MSO44:StoredReadRecoveryFailed', ...
+                        'Stopped-capture read recovery failed; no new acquisition: %s',second.message);
+                    failure=addCause(addCause(failure,original),second); throw(failure);
+                end
+            end
+            for k=1:numel(results), results(k).waveformTransfer.readRecovery=recovery; end
+        end
+
+        function results = getWaveformOnce(obj, chIndices, frameIndices)
             % GETWAVEFORM Downloads waveform data with Batch Optimization
             %
             % Usage:
@@ -739,6 +812,23 @@ classdef MSO44_Controller < handle
     end
 
     methods (Access = private)
+        function identity=captureIdentity(obj)
+            state=obj.queryOnce('ACQuire:STATE?');
+            fast=obj.queryOnce('HORizontal:FASTframe:STATE?');
+            identity=struct(state=state,fastFrame=fast,frames='',recordLength='',timestamps='',recoverable=false);
+            if str2double(state)~=0 || str2double(fast)~=1, return; end
+            identity.frames=obj.queryOnce('ACQuire:NUMFRAMESACQuired?');
+            identity.recordLength=obj.queryOnce('HORizontal:RECOrdlength?');
+            identity.timestamps=obj.queryOnce('HORizontal:FASTframe:TIMEStamp:ALL?');
+            identity.recoverable=str2double(identity.frames)>0 && str2double(identity.recordLength)>0 && ...
+                ~isempty(regexp(identity.timestamps,'\d+:.*\d{2}\.\d{2}\.\d{4}','once'));
+        end
+
+        function reply=queryOnce(obj,command)
+            % Identity proof must never flush, recurse or silently retry.
+            writeline(obj.VisaObj,command); reply=strtrim(char(readline(obj.VisaObj)));
+        end
+
         % Helper wrapper for writing commands
         function write(obj, cmd)
             writeline(obj.VisaObj, cmd);
@@ -808,8 +898,13 @@ classdef MSO44_Controller < handle
                 elapsedSeconds=0,readChunkBytes=16384,chunkTimeoutSeconds=10, ...
                 transport=class(obj.VisaObj),availableBytePolling=obj.PollAvailableBytes,complete=false);
             try
+                obj.LastWaveformTransfer.phase='synchronization';
+                assert(str2double(obj.queryOnce('*OPC?'))==1,'MSO44:TransferBusy', ...
+                    'Frame selection has not completed before CURVe?.');
+                obj.LastWaveformTransfer.phase='header';
                 writeline(obj.VisaObj,'CURVe?');
                 header=obj.readWaveformBytes(2,clock);
+                obj.LastWaveformTransfer.headerBytes=header';
                 assert(header(1)==uint8('#') && header(2)>=uint8('1') && header(2)<=uint8('9'), ...
                     'MSO44:BinaryHeader','Expected a definite-length #<1..9> block; received %s.',mat2str(header'));
                 digits=obj.readWaveformBytes(double(header(2)-uint8('0')),clock);

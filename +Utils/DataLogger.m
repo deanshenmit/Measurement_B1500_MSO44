@@ -332,6 +332,8 @@ classdef DataLogger < handle
             % to be split into multiple pieces if memory is limited.
             %
             % Does NOT touch incomplete* fragments — they are left as-is.
+            % Different snapshot fields are unioned with empty placeholders.
+            % Successful/raw and failed/diagnostic histories retain their order.
         
             oversizedPaths = {};
 
@@ -845,7 +847,8 @@ classdef DataLogger < handle
         
         function s = insertSelfAtPath(s, path, selfData)
             % INSERTSELFATTPATH: Insert selfData at the given path in struct s.
-            % Creates intermediate nodes as needed. Concatenates if self already exists.
+            % Creates intermediate nodes as needed. Unions snapshot fields before
+            % concatenation, preserving successful and failed runs across fragments.
             %
             % e.g., insertSelfAtPath(s, {'ModeA','Sub1'}, data) sets
             %       s.ModeA.Sub1.self = [existing, data]
@@ -853,7 +856,7 @@ classdef DataLogger < handle
             if isempty(path)
                 % Insert at root level
                 if isfield(s, 'self') && ~isempty(s.self)
-                    s.self = [s.self, selfData];
+                    s.self = Utils.DataTracker.concatRecords({s.self,selfData});
                 else
                     s.self = selfData;
                 end

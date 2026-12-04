@@ -46,6 +46,13 @@ classdef RetentionAdaptive < TestModes.BaseMode
       gate and EVERY source window; subsequent source feedback stays local.
       Servo uses the original BBZS factory, at most5 full continuation runs;
       required stable length=max(configured target_length,gate_count,first batch).
+      At a measured servo bound without natural convergence, return early,
+      preset the fixed common reference and rerun FindSteadyState to update LOCAL
+      G_ss/VRead, then restart the servo/controller from the configured initial
+      back value. At most4 such recoveries within5 runs. The common reference
+      remains fixed. preparation.runs saves G_ss_used/VRead_used; recoveries saves
+      trigger, old/new G_ss, reference and complete steady result. Hardware/transfer
+      exceptions still stop without automatic pulse retries.
       Failure stops before gate/source and retains preparation.runs diagnostics.
       gate_count=0 skips gate ONLY; full servo still runs. gate_check obtains VZero.
       max_attempts is removed (explicit migration error); attempts remains a saved
@@ -431,7 +438,8 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 min_vertical_scale=P.min_vertical_scale,is_resetting=true);
             for k=1:P.steady_attempts
                 obj.Steady.run(); R=obj.Steady.Results;
-                if isfinite(R.conductance) && R.conductance>0 && R.maxLength>=P.steady_min_length
+                if isfinite(R.conductance) && R.conductance>0 && R.maxLength>=P.steady_min_length && ...
+                        (~isprop(R,'converged') || R.converged)
                     gss=R.conductance; SP=obj.Steady.getParam(); read=SP.VRead; return;
                 end
             end
@@ -482,7 +490,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
             obj.Servo.update_parameter(conductance=gss,VRead=read,field_name='V_back', ...
                 vertical_scale=max(S.vertical_scale,P.min_vertical_scale), ...
                 sample_rate=max(1.5625,P.target_record_length/P.horizontal_windows(1)), ...
-                start_point=obj.initialBack(P.V_meas_list(vi)),target_length=required,is_resetting=false);
+                start_point=obj.initialBack(P.V_meas_list(vi)),target_length=required,is_resetting=false,stop_at_bound=true);
             obj.Servo.PulseGenerator.update_parameter(V_rest=P.V_base, ...
                 desc_V_up_start=P.V_base+P.V_desc,desc_V_dn_start=P.V_base-P.V_desc, ...
                 desc_V_step=B.desc_V_step,desc_t_pulse=B.desc_t_pulse,desc_t_edge=B.desc_t_edge, ...
@@ -492,7 +500,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 back_t_pulse=B.back_t_pulse,t_edge=B.t_edge,back_enabled=true, ...
                 repeat=S.FastFrame_count,skip_meas=false,trigger_state=1);
             entry=struct(VIndex=vi,V_meas=P.V_meas_list(vi),window=P.horizontal_windows(1), ...
-                G_ss=gss,requiredLength=required,V_back=NaN,complete=false,runs={{}});
+                G_ss=gss,requiredLength=required,V_back=NaN,complete=false,runs={{}},recoveries=struct([]));
             slot=numel(obj.Results.preparation)+1;
             if isempty(obj.Results.preparation), obj.Results.preparation=entry;
             else, obj.Results.preparation(slot)=entry; end
@@ -501,11 +509,31 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 obj.Servo.PulseGenerator.update_parameter(meas_t_pulse=P.horizontal_windows(1), ...
                     capture_margin=10e-6,end_base_time=NaN);
                 obj.Servo.run(); R=obj.Servo.Results;
-                entry.runs{end+1}=R.toStruct(); entry.V_back=R.paramTarget;
+                run=R.toStruct(); run.G_ss_used=gss; run.VRead_used=read;
+                entry.runs{end+1}=run; entry.V_back=R.paramTarget;
                 entry.complete=isfinite(R.paramTarget) && R.paramTarget>=S.lower_bound && ...
-                    R.paramTarget<=S.upper_bound && R.maxLength>=required;
+                    R.paramTarget<=S.upper_bound && R.maxLength>=required && ...
+                    (~isprop(R,'converged') || R.converged);
                 obj.Results.preparation(slot)=entry; obj.saveData();
                 if entry.complete, back=R.paramTarget; return; end
+                status=struct(converged=false);
+                if attempt<5 && TestModes.PulseParamServo.needsSteadyRefresh(S,R.paramTarget,status)
+                    recovery=struct(afterAttempt=attempt,reason='bound_unconverged', ...
+                        V_back=R.paramTarget,previousGss=gss,commonReference=P.conductance_ref, ...
+                        G_ss=NaN,VRead=NaN,complete=false,steadyResult=struct());
+                    if isempty(entry.recoveries), entry.recoveries=recovery;
+                    else, entry.recoveries(end+1)=recovery; end
+                    obj.Results.preparation(slot)=entry; obj.saveData();
+                    fprintf('Back servo at bound without convergence: refreshing local G_ss.\n');
+                    [gss,read]=obj.findSteady(1,P.conductance_ref);
+                    recovery.G_ss=gss; recovery.VRead=read; recovery.complete=true;
+                    recovery.steadyResult=obj.Steady.Results.toStruct();
+                    entry.recoveries(end)=recovery; entry.G_ss=gss;
+                    obj.Results.preparation(slot)=entry; obj.saveData();
+                    obj.Servo.update_parameter(conductance=gss,VRead=read, ...
+                        start_point=obj.initialBack(P.V_meas_list(vi)));
+                    obj.Servo.initialize_BBZS();
+                end
             end
             error('RetentionAdaptive:Servo','Smallest-window V_back servo did not reach required stable length.');
         end
@@ -605,6 +633,9 @@ classdef RetentionAdaptive < TestModes.BaseMode
             S=obj.getParam('PulseParamServo');
             assert(isfinite(S.lower_bound) && isfinite(S.upper_bound) && S.lower_bound<S.upper_bound, ...
                 'RetentionAdaptive:Bounds','Invalid original servo bounds.');
+            assert(isnumeric(S.feedback_gain) && isscalar(S.feedback_gain) && isreal(S.feedback_gain) && ...
+                isfinite(S.feedback_gain) && S.feedback_gain~=0, ...
+                'PulseParamServo:FeedbackGain','feedback_gain must be a finite nonzero real scalar.');
         end
 
         function stopHardware(obj)

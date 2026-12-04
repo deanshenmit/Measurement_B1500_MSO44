@@ -114,7 +114,12 @@ testOverrides.global.gateSafetyEnabled = true;
 % At12.5MS/s the actual125k-point records need12.5M points per batch;
 % the class default1000 frames exceeds SampleTransient's31.25M-point budget.
 testOverrides.RetentionAdaptive.self = struct( ...
-    batch_counts=[100 10 1],max_batches=[300 30 30],baseline_estimator='time_bins');
+    batch_counts=[100 10 1],max_batches=[300 30 30],baseline_estimator='time_bins', ...
+    steady_min_length=1000);
+% Require longer observed conditioning and three consecutive stable batches.
+% Iteration exhaustion is not accepted as steady state. Gate waveform unchanged.
+testOverrides.RetentionAdaptive.FindSteadyState.self = struct( ...
+    error_threshold=1e-3,min_steps=8,stable_batches=3,max_steps=60);
 % Use real pre-meas baseline time bins when sufficiently sampled; keep original
 % quality tolerances and raw waveforms.50mV/div avoids observed20mV/div clipping.
 testOverrides.RetentionAdaptive.SampleTransient.self = struct(vertical_scale=.05);

@@ -47,6 +47,8 @@ classdef DataTracker < dynamicprops
       combine(input)        - Append-only union; never overwrites, just
                               extends history.
       toStruct()            - Tree → plain struct (self is a struct array).
+      concatRecords(cells)  - Static schema-union concatenation used also by
+                              DataLogger when merging separately saved fragments.
       flushFinished(flushAll)
                             - Used ONLY by DataLogger. Extracts safely-
                               completed runs (all but the most recent if
@@ -61,7 +63,9 @@ classdef DataTracker < dynamicprops
       it calls flushFinished(true) to flush the final run too. If conversion
       fails, the failing nodes go to `incompleteData` (raw cell of
       ConfigManagers, not structified) so users can still inspect them
-      post-mortem.
+      post-mortem. Successful snapshots with different fields are padded with
+      empty values before concatenation; this preserves failure diagnostics in
+      the regular struct history without mutating live ConfigManagers.
 
     NESTING EXAMPLE
       Logger.Results tree after a run of TestTemplate:
@@ -231,7 +235,7 @@ classdef DataTracker < dynamicprops
             else
                 tempArray = cellfun(@(x) x.toStruct(), obj.self, ...
                     'UniformOutput', false);
-                s.self = [tempArray{:}]; 
+                s.self = Utils.DataTracker.concatRecords(tempArray);
             end
 
             % 2. Process child nodes
@@ -299,7 +303,7 @@ classdef DataTracker < dynamicprops
                 if flushAll
                     try
                         tempCell = cellfun(@(x) x.toStruct(), obj.self(1:nTotal), 'UniformOutput', false);
-                        treeStruct.self = [tempCell{:}];
+                        treeStruct.self = Utils.DataTracker.concatRecords(tempCell);
                         
                         % Success: clear memory and skip Attempt 2 & Fallback
                         obj.self(1:nTotal) = []; 
@@ -314,7 +318,7 @@ classdef DataTracker < dynamicprops
                 if ~isExtracted && nSafe > 0
                     try
                         tempCell = cellfun(@(x) x.toStruct(), obj.self(1:nSafe), 'UniformOutput', false);
-                        treeStruct.self = [tempCell{:}];
+                        treeStruct.self = Utils.DataTracker.concatRecords(tempCell);
                         
                         % If we are here because Attempt 1 failed during a flushAll,
                         % the last element is the culprit. Dump it to incompleteData.
@@ -460,6 +464,24 @@ classdef DataTracker < dynamicprops
             
             % 4. Return the final resolved node
             node = currentNode;
+        end
+    end
+
+    methods (Static)
+        function records=concatRecords(cells)
+            % Result fields can differ after a failed/partially completed child
+            % run. Union only the schema; preserve all values and chronology.
+            cells=cells(~cellfun(@isempty,cells));
+            if isempty(cells), records=struct([]); return; end
+            names={};
+            for k=1:numel(cells), names=union(names,fieldnames(cells{k}),'stable'); end
+            for k=1:numel(cells)
+                missing=setdiff(names,fieldnames(cells{k}),'stable');
+                for j=1:numel(missing), [cells{k}.(missing{j})]=deal([]); end
+                cells{k}=reshape(cells{k},1,[]);
+                if ~isempty(names), cells{k}=orderfields(cells{k},names); end
+            end
+            records=[cells{:}];
         end
     end
 

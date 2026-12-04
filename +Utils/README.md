@@ -128,3 +128,21 @@ STGP marker latency, ODSW configuration, and
 the initial output before SRP/after SPP are external to these bytes. Plotting is
 provided by [TestModes.ALWGPreview](../+TestModes/ALWGPreview.m); see that mode's
 payload and [test/demo instructions](../tests/README.md).
+
+`BlackBoxZeroSeeker.LastStep` records the natural convergence flag separately
+from the max-step stop, plus iteration, residual feature, physical check,
+extrapolated length, estimated gain and used/next input. This observability does
+not change its control law. FindSteadyState uses it for consecutive verification;
+the block servo uses it for bounded local steady-state recovery.
+
+DataTracker pads missing snapshot fields with empty values when exporting or
+flushing heterogeneous run histories; DataLogger applies the same schema union
+when consolidating separate fragments. Successful and failed child runs can then
+share a regular struct array while retaining all diagnostics and chronological
+order. This does not mutate live ConfigManagers; genuine conversion failures
+still retain the original objects in incomplete fragments.
+
+The shared plotting theme exports1200x800 white figures with16pt axes, readable
+18pt titles,13pt subtitles and12pt legends. Residual monitor axes follow frame
+means and acceptance bands; the raw envelope range is summarized separately so
+high-frequency extrema cannot hide millivolt settling.

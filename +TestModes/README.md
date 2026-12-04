@@ -415,6 +415,8 @@ waveform preamble), `effective_window` and `waveformTiming`. The preamble carrie
 XINCR/XZERO/YMULT/YOFF/YZERO. Raw records also save `baselinePointCount`,
 `baselineSampleIndices` and `endSampleIndices`. Frame quality saves initial
 sample indices/times, `baselineBeforeMeasCount`, and end sample count/times;
+`baselineStatistics`/`endStatistics` retain the estimator method, raw sample
+standard deviation in S, and each bin's time bounds and raw sample count.
 batches also save `endBaseTime`. Counts, axis ordering, coverage, budget and hardware
 shot boundaries are checked. Response and post-back diagnostic intervals use
 compiled timing, not fixed sample indices.
@@ -433,12 +435,23 @@ scope rounding. It is NEVER raised to fit the initial/end sample count into a
 fixed base interval. For example, a4000s window requests the1.5625Sa/s floor,
 about6250 meas points rather than millions; its leading8 points may span several
 seconds after the edge. A back-enabled window extends only its final V_base
-dwell as necessary. Defaults `base_time=.005`, `baseline_guard=50e-6`,
+dwell as necessary. Defaults `base_time=.004`, `baseline_guard=50e-6`,
 `min_baseline_points=8`; total/record
 budgets default to 31.25M points under SampleTransient. The full requested record
 (base + response + optional back/end diagnostic) must fit the 10,000 s timebase.
 Automatic capture padding is an acquisition guard, not an extra conditioning
 parameter. The actual hardware settings remain authoritative.
+
+`baseline_estimator='leading'` preserves the first8 raw-point estimator.
+The current main_exp opts into `'time_bins'`: when at least8 real pre-meas
+points exist, all of them are averaged into8 contiguous bins for baseline
+noise/drift checks. G_pre remains the mean of all selected raw points. The
+guarded end diagnostic uses the same bin estimator. With sparse pre-meas
+coverage, initial selection falls back to the original leading8 points, which
+can extend past the edge. Saved indices/times expose this overlap. Raw data
+and raw standard deviation remain available; quality thresholds are unchanged
+but apply to bin-mean stability when bins are used. Current main_exp also starts
+servo/source acquisitions at50mV/div after a20mV/div capture clipped3/100 frames.
 
 Before source collection, only the smallest window gets gate acquisitions per V_meas; its batch policy
 is also used, and terminal gate shots recondition individually. Gate data are

@@ -20,25 +20,29 @@ classdef RetentionAdaptive < TestModes.BaseMode
       horizontal_windows=[.0004 .4 400] requested meas plateau durations.
       target_counts=[10000 10 1], batch_counts=[1000 10 1], block_counts=[10 100 1000].
       These counts and max_batches/max_window_seconds accept a
-      scalar or one value per window. base_time=.005, baseline_guard=50us,
-      min_baseline_points=8 is now the FIXED leading-point count from base
-      start, allowed past meas rise; retained name for override compatibility.
+      scalar or one value per window. base_time=.004, baseline_guard=50us.
+      baseline_estimator='leading' uses min_baseline_points=8 leading raw
+      points, allowed past meas rise. Opt-in 'time_bins' uses that many bins
+      across all real pre-meas points; sparse pre-meas data fall back to leading
+      points without raising sample rate or extending base_time. End quality
+      uses bins across the guarded tail. G is the mean of all selected raw points;
+      noise/drift describe bin means. Raw standard deviation and bin metadata are saved.
       target_record_length=5000 (post-edge density), never raised for base_time.
       End dwell grows with actual scope sample interval to contain >=that many
       real post-back points. baseline_guard excludes end-diagnostic edges only.
       conductance_ref=NaN: optional initial preset only; ALWAYS replaced by
       initial measured reference, fixed across all voltages/windows afterward.
-      conductance_tolerance_rel=.05 / abs=1uS for per-frame initial selection;
-      baseline_std_max=5uS, baseline_drift_max=5uS for initial/end estimate quality.
-      recovery_tolerance_rel=.2 / abs=5uS: final recovered conductance outside
+      conductance_tolerance_rel=.01 / abs=1uS for per-frame initial selection;
+      baseline_std_max=50uS, baseline_drift_max=50uS for initial/end estimate quality.
+      recovery_tolerance_rel=.05 / abs=5uS: final recovered conductance outside
       this band immediately triggers preset+FSS before another batch. At servo
       bounds use the tighter initial acceptance band; invalid end data recover.
       recover_after_empty=3, max_recoveries=5 are additional failure limits;
-      max_batches=30,max_window_seconds=86400 checked between
+      max_batches=30,max_window_seconds=20000 checked between
       calls. steady_attempts=3,steady_min_length=30. V_meas_diff=-.2 shapes the
       auto back start if .PulseParamServo.self.start_point=NaN.
       Each V_meas first runs the COMPLETE PulseParamServo at the smallest window,
-      then gate_count=20 gate shots, then source windows. Servo paramTarget seeds
+      then gate_count=10000 gate shots, then source windows. Servo paramTarget seeds
       gate and EVERY source window; subsequent source feedback stays local.
       Servo uses the original BBZS factory, at most5 full continuation runs;
       required stable length=max(configured target_length,gate_count,first batch).
@@ -81,8 +85,8 @@ classdef RetentionAdaptive < TestModes.BaseMode
       rates are interpolated onto the first group's REQUESTED response grid,
       without extrapolation; pointCounts exposes coverage. Source raw data,
       including rejected frames and end diagnostics, stay under SampleTransient.
-      Initial conductance is a rough leading-level proxy (G_pre), not a strict
-      pre-meas value. Save baseline indices/times/pre-meas count and end dwell/
+      With leading/fallback points, G_pre can include early meas response.
+      Save baseline indices/times/pre-meas count and end dwell/
       sample count/times, so overlap with meas and end coverage are auditable.
       Results: conductanceRef, reference, windows (G_ss, meanCurrent,
       meanDeltaCurrent, pointCounts, attempts, status, batches with initial/end
@@ -118,6 +122,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 base_time=4e-3, ...
                 baseline_guard=50e-6, ...
                 min_baseline_points=8, ...
+                baseline_estimator='leading', ...
                 conductance_ref=NaN, ...
                 conductance_tolerance_rel=.01, ...
                 conductance_tolerance_abs=1e-6, ...
@@ -151,8 +156,11 @@ classdef RetentionAdaptive < TestModes.BaseMode
 
         function [accepted,Q]=selectFrames(time,current,Gref,Vread,P,cap,yIncr,offset,T)
             t=time(:); n=size(current,2);
-            initial=TestModes.SampleTransient.initialSampleIndices(t,T,P.min_baseline_points);
-            [g,noise,drift,baseline]=TestModes.RetentionAdaptive.pointStats(t,current,Vread,initial);
+            estimator='leading';
+            if isfield(P,'baseline_estimator'), estimator=P.baseline_estimator; end
+            initial=TestModes.SampleTransient.initialSampleIndices(t,T,P.min_baseline_points,estimator);
+            [g,noise,drift,baseline,initialStats]=TestModes.RetentionAdaptive.estimateStats( ...
+                t,current,Vread,initial,P,strcmp(estimator,'time_bins') && all(t(initial)<0));
             tol=max(P.conductance_tolerance_abs,P.conductance_tolerance_rel*abs(Gref));
             use=t>=T.baseline_interval(1) & t<T.plateau_end-T.meas_start;
             clipped=any(abs((current(use,:)+offset)*P.TIA_gain)>=cap-2*abs(yIncr),1);
@@ -169,9 +177,9 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 elseif ~stable(k), reason{k}='baseline_drift';
                 end
             end
-            endG=nan(1,n); endStd=endG; endDrift=endG; endValid=false(1,n); tail=[];
+            endG=nan(1,n); endStd=endG; endDrift=endG; endValid=false(1,n); tail=[]; endStats=struct();
             if T.back_enabled
-                [endG,endStd,endDrift,~,tail]=TestModes.RetentionAdaptive.baseStats( ...
+                [endG,endStd,endDrift,~,tail,endStats]=TestModes.RetentionAdaptive.baseStats( ...
                     t,current,Vread,T.tail_interval,P);
                 endClipped=any(abs((current(tail,:)+offset)*P.TIA_gain)>=cap-2*abs(yIncr),1);
                 endValid=numel(tail)>=P.min_baseline_points & isfinite(endG) & endStd<=P.baseline_std_max & ...
@@ -182,13 +190,38 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 endStd=endStd,endDrift=endDrift,endValid=endValid, ...
                 baselineSampleIndices=initial,baselineSampleTimes=t(initial), ...
                 baselineBeforeMeasCount=nnz(t(initial)<0), ...
+                baselineStatistics=initialStats,endStatistics=endStats, ...
                 endSampleCount=numel(tail),endSampleTimes=t(tail));
         end
 
-        function [g,noise,drift,baseline,indices]=baseStats(t,current,read,interval,P)
+        function [g,noise,drift,baseline,indices,info]=baseStats(t,current,read,interval,P)
             % End recovery must use actual post-back points, never earlier response.
             indices=find(t>=interval(1)+P.baseline_guard & t<=interval(2)-P.baseline_guard);
-            [g,noise,drift,baseline]=TestModes.RetentionAdaptive.pointStats(t,current,read,indices);
+            bins=isfield(P,'baseline_estimator') && strcmp(P.baseline_estimator,'time_bins');
+            [g,noise,drift,baseline,info]=TestModes.RetentionAdaptive.estimateStats(t,current,read,indices,P,bins);
+        end
+
+        function [g,noise,drift,baseline,info]=estimateStats(t,current,read,indices,P,useBins)
+            % Raw waveforms stay untouched; time bins estimate slow baseline stability.
+            info=struct(method='raw_points',rawPointCount=numel(indices),binCounts=[],binTimes=[],rawStd=[]);
+            info.rawStd=std(current(indices,:),0,1)/abs(read);
+            if ~useBins || numel(indices)<P.min_baseline_points
+                [g,noise,drift,baseline]=TestModes.RetentionAdaptive.pointStats(t,current,read,indices);
+                return;
+            end
+            n=P.min_baseline_points; edges=round(linspace(0,numel(indices),n+1));
+            x=zeros(n,1); b=zeros(n,size(current,2)); counts=zeros(n,1); times=zeros(n,2);
+            for k=1:n
+                ii=indices(edges(k)+1:edges(k+1));
+                x(k)=mean(t(ii)); b(k,:)=mean(current(ii,:),1);
+                counts(k)=numel(ii); times(k,:)=[t(ii(1)) t(ii(end))];
+            end
+            [~,noise,drift]=TestModes.RetentionAdaptive.pointStats(x,b,read,1:n);
+            baseline=mean(current(indices,:),1); g=baseline/read;
+            if n>1
+                drift=drift*(t(indices(end))-t(indices(1)))/(x(end)-x(1));
+            end
+            info.method='time_bins'; info.binCounts=counts; info.binTimes=times;
         end
 
         function [g,noise,drift,baseline]=pointStats(t,current,read,indices)
@@ -431,7 +464,8 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 vertical_scale=max(P.min_vertical_scale,scale),min_vertical_scale=P.min_vertical_scale, ...
                 vertical_reference_peak=peak, ...
                 vertical_reference_window=referenceWindow, ...
-                min_baseline_points=P.min_baseline_points,baseline_guard=P.baseline_guard,skip_init_shutdown=false);
+                min_baseline_points=P.min_baseline_points,baseline_estimator=P.baseline_estimator, ...
+                baseline_guard=P.baseline_guard,skip_init_shutdown=false);
             obj.Transient.PulseGenerator.update_parameter(V_rest=P.V_base, ...
                 desc_V_up_start=P.V_base+P.V_desc,desc_V_dn_start=P.V_base-P.V_desc, ...
                 V_meas=P.V_base+P.V_meas_list(vi),V_back=back,meas_t_pulse=win, ...
@@ -562,6 +596,8 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 validateattributes(P.(key{1}),{'numeric'},{'scalar','real','finite','nonnegative'});
             end
             validateattributes(P.min_baseline_points,{'numeric'},{'scalar','integer','positive'});
+            assert(any(strcmp(P.baseline_estimator,{'leading','time_bins'})), ...
+                'RetentionAdaptive:BaselineEstimator','Unknown baseline_estimator.');
             validateattributes(P.gate_count,{'numeric'},{'scalar','integer','nonnegative'});
             validateattributes(P.steady_attempts,{'numeric'},{'scalar','integer','positive'});
             validateattributes(P.max_recoveries,{'numeric'},{'scalar','integer','nonnegative'});

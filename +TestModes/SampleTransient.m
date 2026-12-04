@@ -75,8 +75,10 @@ classdef SampleTransient < TestModes.BaseMode
       programmed voltage/exposure report after the block generator completes.
       Results.timeAlignment saves actual first-point offset from meas rise;
       timeVector is already meas-relative, never re-zeroed to its first point.
-      min_baseline_points=8: FIXED leading-point count from base start,
-      allowed past meas rise. Never raises sample_rate to resolve base_time.
+      min_baseline_points=8 with baseline_estimator='leading': fixed leading
+      raw points from base start, allowed past meas rise. 'time_bins' selects
+      all real pre-meas points when >=8 exist; parent bins them for quality.
+      Otherwise falls back to leading points. Never raises sample_rate.
       Results save baselinePointCount/baselineSampleIndices for exact reuse.
       max_record_length/max_total_points=31.25M;
       acquisition_timeout_margin=30s after SPGU completion.
@@ -100,10 +102,17 @@ classdef SampleTransient < TestModes.BaseMode
     end
 
     methods (Static)
-        function indices=initialSampleIndices(time,T,count)
-            % Fixed leading points from base start; may extend past meas rise.
+        function indices=initialSampleIndices(time,T,count,estimator)
+            % Select real pre-meas points or compatible leading-point fallback.
+            if nargin<4, estimator='leading'; end
+            assert(any(strcmp(estimator,{'leading','time_bins'})), ...
+                'SampleTransient:InitialEstimator','Unknown baseline_estimator.');
             validateattributes(count,{'numeric'},{'scalar','integer','positive','finite'});
             t=time(:); tolerance=8*eps(max(1,max(abs(t))));
+            if strcmp(estimator,'time_bins')
+                indices=find(t>=T.baseline_interval(1)-tolerance & t<0);
+                if numel(indices)>=count, return; end
+            end
             indices=find(t>=T.baseline_interval(1)-tolerance & ...
                 t<T.plateau_end-T.meas_start,count,'first');
             assert(numel(indices)==count,'SampleTransient:InitialPoints', ...
@@ -132,6 +141,7 @@ classdef SampleTransient < TestModes.BaseMode
                 FastFrame_count = 100, ...
                 all_frames = true, ...
                 min_baseline_points = 8, ...
+                baseline_estimator = 'leading', ...
                 baseline_guard = 50e-6, ...
                 max_record_length = 31.25e6, ...
                 max_total_points = 31.25e6, ...
@@ -508,7 +518,7 @@ classdef SampleTransient < TestModes.BaseMode
                 size(R.voltageMatrix,2)==P.FastFrame_count && numel(t)>1 && ...
                 all(isfinite(t)) && all(diff(t)>0), ...
                 'SampleTransient:Frames','Invalid real-frame array or time axis.');
-            initial=TestModes.SampleTransient.initialSampleIndices(t,T,P.min_baseline_points);
+            initial=TestModes.SampleTransient.initialSampleIndices(t,T,P.min_baseline_points,P.baseline_estimator);
             tail=find(t>=T.tail_interval(1)+P.baseline_guard & ...
                 t<=T.tail_interval(2)-P.baseline_guard);
             if BP.back_enabled
@@ -547,7 +557,8 @@ classdef SampleTransient < TestModes.BaseMode
             if isfield(R,'waveformTransfer'), actual.waveformTransfer=R.waveformTransfer; end
             obj.Results.set(timeVector=t,currentMatrix=R.voltageMatrix/G.TIA_gain-offset, ...
                 currentIncr=R.yIncr/G.TIA_gain,actualScope=actual, ...
-                baselinePointCount=P.min_baseline_points,baselineSampleIndices=initial, ...
+                baselinePointCount=numel(initial),baselineSampleIndices=initial, ...
+                baselineEstimator=P.baseline_estimator, ...
                 endSampleIndices=tail,timeAlignment=alignment,triggerSafety=safety);
             obj.updateMonitor(); obj.saveMonitor();
         end

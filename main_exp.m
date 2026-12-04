@@ -114,7 +114,11 @@ testOverrides.global.gateSafetyEnabled = true;
 % At12.5MS/s the actual125k-point records need12.5M points per batch;
 % the class default1000 frames exceeds SampleTransient's31.25M-point budget.
 testOverrides.RetentionAdaptive.self = struct( ...
-    batch_counts=[100 10 1],max_batches=[300 30 30]);
+    batch_counts=[100 10 1],max_batches=[300 30 30],baseline_estimator='time_bins');
+% Use real pre-meas baseline time bins when sufficiently sampled; keep original
+% quality tolerances and raw waveforms.50mV/div avoids observed20mV/div clipping.
+testOverrides.RetentionAdaptive.SampleTransient.self = struct(vertical_scale=.05);
+testOverrides.RetentionAdaptive.PulseParamServo.self = struct(vertical_scale=.05);
 testOverrides.RetentionAdaptive.GateCheck.self = struct( ...
     V_start=-.2,V_stop=.2,V_step=.1);
 % Each descending pulse reserves at least 370us below threshold; even three

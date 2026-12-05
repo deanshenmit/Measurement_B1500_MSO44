@@ -93,6 +93,11 @@ hashing and locks use .NET and do not require Java. No private key crosses the s
 
 ### 1. Run an experiment (`main_exp.m`)
 
+The current RetentionAdaptive dashboard uses conditioning-only FSS groups of
+50 shots × 50 descending blocks (about 50.2 seconds before I/O), independently
+of source/gate block counts. Its strict convergence and gate exposure checks
+remain enabled. Deploy dashboard changes only while the workstation is idle.
+
 ```matlab
 globalCfg.selectedMode = 'IVSweep';     % pick from Utils.ModeList.show()
 globalCfg.B1500_on = true;

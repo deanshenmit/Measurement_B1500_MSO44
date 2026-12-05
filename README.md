@@ -86,6 +86,10 @@ The worker holds the SSH helper's `active.lock` while executing a task; an idle
 worker has its own lock and must be shut down before code deployment.
 The worker reads the revision directly from Git metadata; its execution-time
 clean-worktree check uses a local cwd to avoid Windows UNC command-shell warnings.
+Requests require SSHSIG signatures from an existing authorized SSH key. The worker
+checks the protected Windows OpenSSH authorized-key file and keeps a private local
+claim ledger, so deleting shared queue records cannot replay a task. Windows UUID,
+hashing and locks use .NET and do not require Java. No private key crosses the share.
 
 ### 1. Run an experiment (`main_exp.m`)
 

@@ -33,6 +33,9 @@ OUTPUT
   Results: ID, state, timestamps, revision, error details, entry/script hash.
   Script output remains in normal MATLAB/DataLogger locations. Worker console
   can be redirected to a Data/RemoteControl log when launched from PowerShell.
+  Revision reads use Git metadata directly (no process per heartbeat/ping).
+  Execution's clean-worktree check runs from a local temporary cwd so Windows
+  cmd.exe cannot prepend an unsupported-UNC-cwd warning to the Git result.
 %}
 if nargin<1, action='serve'; end
 assert(ismember(string(action),["serve","once"]),'Control:Action','Unknown worker action.');
@@ -103,7 +106,7 @@ while true
                 assert(ispc,'Control:Platform','Execution jobs require the Windows workstation.');
                 result.entry=normalized; result.sha256=actual;
                 executionLock=takeLock(fullfile(control,'active.lock'));
-                [gitCode,dirty]=system(sprintf('git -C "%s" status --porcelain',root));
+                [gitCode,dirty]=gitStatus(root);
                 assert(gitCode==0 && isempty(strtrim(dirty)), ...
                     'Control:Dirty','Refusing execution from a modified project worktree.');
                 writeJSON(fullfile(queueRoot,'results',file),result);
@@ -155,11 +158,31 @@ function releaseJava(lock,channel,file)
 lock.release(); channel.close(); file.close();
 end
 function revision=gitRevision(root)
+gitDir=fullfile(root,'.git');
+assert(isfolder(gitDir),'Control:Git','Worker requires a project checkout with a .git directory.');
+head=strtrim(fileread(fullfile(gitDir,'HEAD')));
+if ~isempty(regexp(head,'^[0-9a-f]{40}$','once'))
+    revision=head; return
+end
+token=regexp(head,'^ref: (refs/heads/[A-Za-z0-9_./-]+)$','tokens','once');
+assert(~isempty(token) && ~contains(token{1},'..'),'Control:Git','Unexpected Git HEAD.');
+ref=token{1}; path=fullfile(gitDir,strrep(ref,'/',filesep)); revision='';
+if isfile(path)
+    revision=strtrim(fileread(path));
+elseif isfile(fullfile(gitDir,'packed-refs'))
+    rows=splitlines(string(fileread(fullfile(gitDir,'packed-refs'))));
+    for k=1:numel(rows)
+        fields=strsplit(strtrim(char(rows(k))));
+        if numel(fields)==2 && strcmp(fields{2},ref), revision=fields{1}; break; end
+    end
+end
+assert(~isempty(regexp(revision,'^[0-9a-f]{40}$','once')), ...
+    'Control:Git','Cannot establish deployed Git revision from metadata.');
+end
+function [code,out]=gitStatus(root)
 assert(~contains(root,'"'),'Control:Path','Unsupported repository path.');
-[code,out]=system(sprintf('git -C "%s" rev-parse HEAD',root));
-revision=strtrim(out);
-assert(code==0 && ~isempty(regexp(revision,'^[0-9a-f]{40}$','once')), ...
-    'Control:Git','Cannot establish deployed Git revision.');
+old=pwd; cleanup=onCleanup(@()cd(old)); cd(tempdir); %#ok<NASGU>
+[code,out]=system(sprintf('git -C "%s" status --porcelain 2>&1',root));
 end
 function hash=sha256(path)
 fid=fopen(path,'rb'); assert(fid>=0,'Control:File','Cannot read reviewed entry.');

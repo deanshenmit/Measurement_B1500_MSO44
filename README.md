@@ -84,6 +84,8 @@ for setup, checks, recovery/rollback and current validation evidence. Do not sub
 hardware work before checking desktop MATLAB, scope control tabs and configuration.
 The worker holds the SSH helper's `active.lock` while executing a task; an idle
 worker has its own lock and must be shut down before code deployment.
+The worker reads the revision directly from Git metadata; its execution-time
+clean-worktree check uses a local cwd to avoid Windows UNC command-shell warnings.
 
 ### 1. Run an experiment (`main_exp.m`)
 

@@ -9,6 +9,7 @@ A MATLAB framework that drives a **Keysight B1500A semiconductor parameter analy
 ├── main_exp.m              User dashboard: pick a TestMode, set sample IDs, hit Run.
 ├── main_anl.m              User dashboard: pick an AnlMode, point at recorded data.
 ├── main_test.m             Smoke test for the remote MATLAB pipe.
+├── maincontrol.m           At-most-once task worker using the existing file share.
 ├── AGENTS.md               How autonomous agents interact with the remote workstation.
 ├── +Drivers/               Hardware controllers (B1500, MSO44).        [README]
 ├── +Utils/                 Cross-cutting infrastructure.               [README]
@@ -69,6 +70,20 @@ GlobalConfig, UserOverrides, ...                = saveConfig() vars
 ```
 
 ## Two Workflows
+
+When workstation SSH is unavailable, `maincontrol` provides a bounded file-share
+task queue as an alternative control transport. Launch it once on the idle Windows
+workstation with `matlab -batch maincontrol`; the Mac-only
+`scripts/share-control.py` submits uniquely identified requests and reads results
+over the existing authenticated SMB share, with signing and encryption required.
+No new listening port, OS service, account or firewall rule is needed. Only fixed
+dashboards or reviewed, hash-bound diagnostic probes can run. Claimed tasks never
+automatically repeat after a disconnect/restart. Code deployment remains GitHub
+only; queue requests, logs and data stay outside Git. See local scripts/README.md
+for setup, checks, recovery/rollback and current validation evidence. Do not submit
+hardware work before checking desktop MATLAB, scope control tabs and configuration.
+The worker holds the SSH helper's `active.lock` while executing a task; an idle
+worker has its own lock and must be shut down before code deployment.
 
 ### 1. Run an experiment (`main_exp.m`)
 

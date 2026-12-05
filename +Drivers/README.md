@@ -9,6 +9,10 @@ This package wraps the physical instruments behind a thin MATLAB API. There are 
 
 Both classes are `handle`-typed. They are instantiated **once per experiment** by `Utils.ExpScript` (and never by analysis code) and passed by reference into every TestMode constructor.
 
+Failed stored-capture recovery retains the original transfer failure and both
+capture identities (plus a final identity if reached). A mismatch still refuses
+recovery; it never triggers another acquisition or repeats measurement pulses.
+
 ## Remote operation and viewing the scope
 
 The Mac's local SSH helpers run MATLAB on Windows; they do not require Windows

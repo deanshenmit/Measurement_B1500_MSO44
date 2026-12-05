@@ -19,6 +19,12 @@ encoding without instruments; a successful smoke test does not run or validate
 the physical TestMode. The probe uses deployed class dependencies and is not a
 hardware sandbox. Do not automatically repeat a measurement after an SSH loss.
 
+RetentionAdaptive accepts conditioning-only `steady_block_counts` (empty inherits
+`block_counts`) and uses FindSteadyState.FastFrame_count for both capture count and
+conditioning repeat. Its budget preflight includes those actual conditioning
+counts; source/gate shot shapes still use `block_counts`. Larger groups reduce
+idle transfers per conditioning pulse but can substantially extend the full run.
+
 ## How to Find What You Need
 
 **Do NOT read every file in this folder.** Two faster paths:

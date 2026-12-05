@@ -115,14 +115,19 @@ testOverrides.global.gateSafetyEnabled = true;
 % the class default1000 frames exceeds SampleTransient's31.25M-point budget.
 testOverrides.RetentionAdaptive.self = struct( ...
     batch_counts=[100 10 1],max_batches=[300 30 30],baseline_estimator='time_bins', ...
-    steady_min_length=1000,check_minimum_time_budget=true, ...
-    max_window_seconds=[20000 20000 86400]);
-% The1000-block long-window conditioning already needs over20000s for ten
-% stable-verification batches. Allow24h for that source stage, including IO/arming.
+    steady_min_length=1000,steady_block_counts=[50 100 1000], ...
+    check_minimum_time_budget=true,max_window_seconds=[20000 20000 259200]);
+% The500-shot,1000-block long-window FSS needs over100000s for ten
+% stable-verification batches. Allow72h for that source stage, including IO/arming.
 % Require longer observed conditioning and three consecutive stable batches.
 % Iteration exhaustion is not accepted as steady state. Gate waveform unchanged.
 testOverrides.RetentionAdaptive.FindSteadyState.self = struct( ...
-    error_threshold=1e-3,min_steps=8,stable_batches=3,max_steps=60);
+    FastFrame_count=500,error_threshold=1e-3,min_steps=8,stable_batches=3,max_steps=60);
+% Five times as many shots per FSS group, with50 conditioning blocks per shot
+% at the shortest window (source/gate shots retain10). Fewer idle readout gaps
+% per conditioning pulse reduce inter-batch device recovery. This takes longer:
+% initial FSS group ~502s, long-window group ~10002s before IO. Keep strict
+% eight-group minimum/three stable checks/1000-shot extrapolated length.
 % Use real pre-meas baseline time bins when sufficiently sampled; keep original
 % quality tolerances and raw waveforms.50mV/div avoids observed20mV/div clipping.
 testOverrides.RetentionAdaptive.SampleTransient.self = struct(vertical_scale=.05);

@@ -95,6 +95,8 @@ classdef MSO44_Controller < handle
       Live/non-FastFrame/unidentifiable or injected transports have no automatic
       recovery unless an offline factory is explicitly supplied. A failed or
       changed-identity recovery aborts, without acquisition retry.
+      Failed recovery retains originalFailure, failedTransfer, verifiedIdentity
+      (the reconnect read-back) and finalIdentity when available for diagnosis.
       A short/malformed reply carries frame/phase/byte diagnostics;
       no blind flush or partial-frame acceptance. Timeout is restored.
       VISA timeout requests use whole seconds and change only when needed;
@@ -658,7 +660,7 @@ classdef MSO44_Controller < handle
                 if ~strcmp(original.identifier,'MSO44:WaveformTransferFailed'), rethrow(original); end
                 failed=obj.LastWaveformTransfer;
                 obj.disconnect(); % Never send commands into a pending binary response.
-                replacement=[];
+                replacement=[]; after=struct([]); finalIdentity=struct([]);
                 try
                     replacement=factory();
                     replacement.StoredReadRecoveryFactory=[]; % One reconnect only.
@@ -667,7 +669,8 @@ classdef MSO44_Controller < handle
                         'MSO44:CaptureChanged','Stored capture identity changed; refusing read recovery.');
                     fprintf('MSO44: reconnecting to download the SAME stopped capture; no acquisition repeated.\n');
                     results=replacement.getWaveform(chIndices,frameIndices);
-                    assert(Drivers.MSO44_Controller.sameCapture(identity,replacement.captureIdentity()), ...
+                    finalIdentity=replacement.captureIdentity();
+                    assert(Drivers.MSO44_Controller.sameCapture(identity,finalIdentity), ...
                         'MSO44:CaptureChanged','Capture changed during recovery download.');
                     obj.VisaObj=replacement.VisaObj; obj.Connected=replacement.Connected;
                     obj.PollAvailableBytes=replacement.PollAvailableBytes;
@@ -681,7 +684,9 @@ classdef MSO44_Controller < handle
                     if ~isempty(replacement), replacement.disconnect(); end
                     obj.LastWaveformTransfer=failed;
                     obj.LastWaveformTransfer.readRecovery=struct(attempted=true,complete=false, ...
-                        captureIdentity=identity,identifier=second.identifier,message=second.message);
+                        captureIdentity=identity,verifiedIdentity=after,finalIdentity=finalIdentity, ...
+                        originalFailure=struct(identifier=original.identifier,message=original.message), ...
+                        failedTransfer=failed,identifier=second.identifier,message=second.message);
                     failure=MException('MSO44:StoredReadRecoveryFailed', ...
                         'Stopped-capture read recovery failed; no new acquisition: %s',second.message);
                     failure=addCause(addCause(failure,original),second); throw(failure);

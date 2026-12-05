@@ -19,6 +19,9 @@ classdef RetentionAdaptive < TestModes.BaseMode
       Current defaults: V_base=0, V_desc=2.5, V_meas_list=.2 (relative to V_base).
       horizontal_windows=[.0004 .4 400] requested meas plateau durations.
       target_counts=[10000 10 1], batch_counts=[1000 10 1], block_counts=[10 100 1000].
+      steady_block_counts=[] inherits block_counts; otherwise scalar/per-window
+      conditioning-only block counts. Source/gate shots keep block_counts.
+      FindSteadyState.FastFrame_count also owns its pulse-generator repeat count.
       These counts and max_batches/max_window_seconds accept a
       scalar or one value per window. base_time=.004, baseline_guard=50us.
       baseline_estimator='leading' uses min_baseline_points=8 leading raw
@@ -134,6 +137,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 target_counts=[1e4 10 1], ...
                 batch_counts=[1e3 10 1], ...
                 block_counts=[10 100 1000], ...
+                steady_block_counts=[], ...
                 target_record_length=5000, ...
                 min_vertical_scale=20e-3, ... % V/div, common hard floor for all acquisition stages
                 base_time=4e-3, ...
@@ -267,10 +271,11 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 cfg=B; cfg.V_rest=P.V_base;
                 cfg.desc_V_up_start=P.V_base+P.V_desc; cfg.desc_V_dn_start=P.V_base-P.V_desc;
                 cfg.base_time=P.base_time;
-                cfg.block_repeat=TestModes.RetentionAdaptive.atWindow(P.block_counts,wi,n,'block_counts');
+                cfg.block_repeat=TestModes.RetentionAdaptive.steadyBlocks(P,wi);
                 cfg.skip_meas=true; cfg.repeat=F.FastFrame_count;
                 conditioning=TestModes.PulseTrainDescVBlock.compile(cfg);
                 cfg.skip_meas=false;
+                cfg.block_repeat=TestModes.RetentionAdaptive.atWindow(P.block_counts,wi,n,'block_counts');
                 batch=TestModes.RetentionAdaptive.atWindow(P.batch_counts,wi,n,'batch_counts');
                 target=TestModes.RetentionAdaptive.atWindow(P.target_counts,wi,n,'target_counts');
                 cfg.repeat=min(batch,target); cfg.back_enabled=batch>1;
@@ -279,6 +284,13 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 source=TestModes.PulseTrainDescVBlock.compile(cfg);
                 seconds(wi)=iterations*conditioning.Timing.total_time+source.Timing.total_time;
             end
+        end
+
+        function blocks=steadyBlocks(P,wi)
+            counts=P.steady_block_counts;
+            if isempty(counts), counts=P.block_counts; end
+            blocks=TestModes.RetentionAdaptive.atWindow(counts,wi,numel(P.horizontal_windows),'steady_block_counts');
+            validateattributes(blocks,{'numeric'},{'scalar','real','finite','integer','positive'});
         end
 
         function value=atWindow(list,index,n,name)
@@ -464,12 +476,13 @@ classdef RetentionAdaptive < TestModes.BaseMode
 
         function [gss,read]=findSteady(obj,wi,ref)
             P=obj.getParam(); B=obj.Transient.PulseGenerator.getParam();
-            blocks=obj.atWindow(P.block_counts,wi,numel(P.horizontal_windows),'block_counts');
+            F=obj.Steady.getParam(); blocks=obj.steadyBlocks(P,wi);
             obj.Steady.PulseGenerator.update_parameter(desc_V_up_start=P.V_base+P.V_desc, ...
                 desc_V_dn_start=P.V_base-P.V_desc,V_rest=P.V_base,desc_V_step=B.desc_V_step, ...
                 desc_t_pulse=B.desc_t_pulse,desc_t_edge=B.desc_t_edge, ...
                 desc_t_period=B.desc_t_period,desc_t_delay=B.desc_t_delay, ...
-                block_repeat=blocks,base_time=P.base_time,loadZ=B.loadZ,skip_meas=true);
+                block_repeat=blocks,repeat=F.FastFrame_count, ...
+                base_time=P.base_time,loadZ=B.loadZ,skip_meas=true);
             obj.Steady.update_parameter(conductance_ref=ref,target_length=P.steady_min_length, ...
                 min_vertical_scale=P.min_vertical_scale,is_resetting=true);
             for k=1:P.steady_attempts
@@ -656,6 +669,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 end
             end
             validateattributes(P.check_minimum_time_budget,{'logical','numeric'},{'scalar','binary'});
+            for wi=1:numel(P.horizontal_windows), obj.steadyBlocks(P,wi); end
             if P.check_minimum_time_budget
                 F=obj.Steady.getParam(); B=obj.Transient.PulseGenerator.getParam();
                 minimum=TestModes.RetentionAdaptive.minimumWindowSeconds(P.toStruct(),F.toStruct(),B.toStruct());

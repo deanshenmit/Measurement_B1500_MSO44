@@ -19,11 +19,17 @@ encoding without instruments; a successful smoke test does not run or validate
 the physical TestMode. The probe uses deployed class dependencies and is not a
 hardware sandbox. Do not automatically repeat a measurement after an SSH loss.
 
-RetentionAdaptive accepts conditioning-only `steady_block_counts` (empty inherits
-`block_counts`) and uses FindSteadyState.FastFrame_count for both capture count and
-conditioning repeat. Its budget preflight includes those actual conditioning
-counts; source/gate shot shapes still use `block_counts`. Larger groups reduce
-idle transfers per conditioning pulse but can substantially extend the full run.
+RetentionAdaptive copies its complete SampleTransient pulse template into FSS,
+Servo and measurement for each window. Common `block_counts` apply to all three;
+independent `steady_block_counts` are rejected (empty/matching legacy values work).
+`conditioning_block_budget` sets FSS/Servo repeat to round(budget/block_counts),
+independent of real measurement frame counts. At least two conditioning frames
+are required for drift estimation; an impossible schedule fails before hardware.
+The dashboard uses50 blocks x20 repeats, about20.08s conditioning per group.
+Acquisition/transfer and Servo measurement/back pulses add time. Back-enabled
+later windows run their own full Servo, with bound failures refreshing local Gss.
+Actual scope timing can extend end dwell/capture padding at V_rest; retain those
+read-back timing records when comparing phases. Strict convergence is unchanged.
 
 ## How to Find What You Need
 

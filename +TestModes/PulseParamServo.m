@@ -66,6 +66,9 @@ classdef PulseParamServo < TestModes.BaseMode
       plant direction with the original positive default. Raw captures live under
       PulseParamServo/SampleTransient; sequence records link captureRun and timing.
       Only V_back is supported in this branch; legacy acquisition is unchanged.
+      RetentionAdaptive copies the complete per-window pulse template to all
+      three stages; only V_back is tuned here. SampleTransient may negotiate
+      longer end dwell/capture padding at V_rest for actual scope timing.
 
     SHARED FEEDBACK
       createFeedback(P) returns the same BBZS/MPC controller used internally.
@@ -291,8 +294,7 @@ classdef PulseParamServo < TestModes.BaseMode
             done=false; idx=0;
             while ~done
                 idx=idx+1;
-                obj.PulseGenerator.update_parameter(meas_t_pulse=width,repeat=P.FastFrame_count, ...
-                    end_base_time=NaN,capture_margin=10e-6);
+                obj.PulseGenerator.update_parameter(meas_t_pulse=width,repeat=P.FastFrame_count);
                 obj.Transient.run(); R=obj.Transient.Results; TP=obj.Transient.getParam();
                 volts=(R.currentMatrix(R.endSampleIndices,:)+TP.IOffset)*G.TIA_gain;
                 if ~P.all_frames, volts=volts(:,end); end

@@ -115,20 +115,20 @@ testOverrides.global.gateSafetyEnabled = true;
 % the class default1000 frames exceeds SampleTransient's31.25M-point budget.
 testOverrides.RetentionAdaptive.self = struct( ...
     batch_counts=[100 10 1],max_batches=[300 30 30],baseline_estimator='time_bins', ...
-    steady_min_length=1000,steady_block_counts=50, ...
+    steady_min_length=1000,block_counts=50,conditioning_block_budget=1000, ...
     check_minimum_time_budget=true,max_window_seconds=[20000 20000 86400]);
 % Require longer observed conditioning and three consecutive stable batches.
-% Iteration exhaustion is not accepted as steady state. Gate waveform unchanged.
+% Iteration exhaustion is not accepted as steady state. Gate safety limits remain enforced.
 testOverrides.RetentionAdaptive.FindSteadyState.self = struct( ...
-    FastFrame_count=50,error_threshold=1e-3,min_steps=8,stable_batches=3,max_steps=60);
-% User-selected next-run compromise:50 shots x50 conditioning blocks per FSS
-% group (~50.201s before IO) for every window. Source/gate shots retain their
-% own block_counts[10 100 1000]. Keep strict eight-group minimum, three stable
+    FastFrame_count=20,error_threshold=1e-3,min_steps=8,stable_batches=3,max_steps=60);
+% Shared50 blocks/shot in FSS, Servo and measurement; FSS/Servo repeat is
+% budget/block_counts =1000/50=20 (~20.08s conditioning before IO) per window.
+% Real measurement frame counts remain[100 10 1]. Keep eight-group minimum, three stable
 % checks and1000-shot extrapolated length; max_steps exhaustion never passes.
 % Use real pre-meas baseline time bins when sufficiently sampled; keep original
 % quality tolerances and raw waveforms.50mV/div avoids observed20mV/div clipping.
 testOverrides.RetentionAdaptive.SampleTransient.self = struct(vertical_scale=.05);
-testOverrides.RetentionAdaptive.PulseParamServo.self = struct(vertical_scale=.05);
+testOverrides.RetentionAdaptive.PulseParamServo.self = struct(vertical_scale=.05,FastFrame_count=20);
 testOverrides.RetentionAdaptive.GateCheck.self = struct( ...
     V_start=-.2,V_stop=.2,V_step=.1);
 % Each descending pulse reserves at least 370us below threshold; even three

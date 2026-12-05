@@ -19,9 +19,12 @@ classdef RetentionAdaptive < TestModes.BaseMode
       Current defaults: V_base=0, V_desc=2.5, V_meas_list=.2 (relative to V_base).
       horizontal_windows=[.0004 .4 400] requested meas plateau durations.
       target_counts=[10000 10 1], batch_counts=[1000 10 1], block_counts=[10 100 1000].
-      steady_block_counts=[] inherits block_counts; otherwise scalar/per-window
-      conditioning-only block counts. Source/gate shots keep block_counts.
-      FindSteadyState.FastFrame_count also owns its pulse-generator repeat count.
+      All three stages copy the complete SampleTransient pulse template, with
+      matching per-window block_counts. Only skip_meas, V_back and repeat differ.
+      conditioning_block_budget=[] keeps each controller's FastFrame_count;
+      otherwise repeat=round(budget/block_counts(w)) for FSS and Servo. At least
+      two frames are required for drift estimation. Dashboard uses50 x20=1000.
+      Legacy steady_block_counts may only be empty or equal block_counts.
       These counts and max_batches/max_window_seconds accept a
       scalar or one value per window. base_time=.004, baseline_guard=50us.
       baseline_estimator='leading' uses min_baseline_points=8 leading raw
@@ -126,6 +129,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
         CaptureRun = 0
         InitialBackStart = []
         InitialVerticalScale = NaN
+        PulseTemplate = []
     end
     methods (Static)
         function D=default_param_list()
@@ -138,6 +142,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 batch_counts=[1e3 10 1], ...
                 block_counts=[10 100 1000], ...
                 steady_block_counts=[], ...
+                conditioning_block_budget=[], ...
                 target_record_length=5000, ...
                 min_vertical_scale=20e-3, ... % V/div, common hard floor for all acquisition stages
                 base_time=4e-3, ...
@@ -272,7 +277,8 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 cfg.desc_V_up_start=P.V_base+P.V_desc; cfg.desc_V_dn_start=P.V_base-P.V_desc;
                 cfg.base_time=P.base_time;
                 cfg.block_repeat=TestModes.RetentionAdaptive.steadyBlocks(P,wi);
-                cfg.skip_meas=true; cfg.repeat=F.FastFrame_count;
+                cfg.skip_meas=true;
+                cfg.repeat=TestModes.RetentionAdaptive.conditioningRepeat(P,wi,F.FastFrame_count);
                 conditioning=TestModes.PulseTrainDescVBlock.compile(cfg);
                 cfg.skip_meas=false;
                 cfg.block_repeat=TestModes.RetentionAdaptive.atWindow(P.block_counts,wi,n,'block_counts');
@@ -287,10 +293,36 @@ classdef RetentionAdaptive < TestModes.BaseMode
         end
 
         function blocks=steadyBlocks(P,wi)
-            counts=P.steady_block_counts;
-            if isempty(counts), counts=P.block_counts; end
-            blocks=TestModes.RetentionAdaptive.atWindow(counts,wi,numel(P.horizontal_windows),'steady_block_counts');
+            n=numel(P.horizontal_windows);
+            blocks=TestModes.RetentionAdaptive.atWindow(P.block_counts,wi,n,'block_counts');
             validateattributes(blocks,{'numeric'},{'scalar','real','finite','integer','positive'});
+            if ~isempty(P.steady_block_counts)
+                old=TestModes.RetentionAdaptive.atWindow(P.steady_block_counts,wi,n,'steady_block_counts');
+                assert(old==blocks,'RetentionAdaptive:StageMismatch', ...
+                    'steady_block_counts must match block_counts; configure the common block_counts instead.');
+            end
+        end
+
+        function count=conditioningRepeat(P,wi,fallback)
+            count=fallback;
+            if ~isempty(P.conditioning_block_budget)
+                validateattributes(P.conditioning_block_budget,{'numeric'}, ...
+                    {'scalar','real','finite','integer','positive'});
+                count=round(P.conditioning_block_budget/TestModes.RetentionAdaptive.steadyBlocks(P,wi));
+            end
+            assert(isfinite(count) && count==fix(count) && count>=2, ...
+                'RetentionAdaptive:ConditioningRepeat', ...
+                'Conditioning needs >=2 frames to estimate drift; increase budget or reduce common block_counts.');
+        end
+
+        function cfg=windowPulse(P,template,vi,wi,count,back,enabled)
+            % One complete template, never a selective copy of child defaults.
+            cfg=template; cfg.V_rest=P.V_base;
+            cfg.desc_V_up_start=P.V_base+P.V_desc; cfg.desc_V_dn_start=P.V_base-P.V_desc;
+            cfg.V_meas=P.V_base+P.V_meas_list(vi); cfg.V_back=back;
+            cfg.meas_t_pulse=P.horizontal_windows(wi); cfg.base_time=P.base_time;
+            cfg.block_repeat=TestModes.RetentionAdaptive.steadyBlocks(P,wi);
+            cfg.back_enabled=enabled; cfg.repeat=count; cfg.skip_meas=false;
         end
 
         function value=atWindow(list,index,n,name)
@@ -326,6 +358,9 @@ classdef RetentionAdaptive < TestModes.BaseMode
     methods (Access=protected)
         function runExp(obj)
             P=obj.getParam(); obj.validateConfig(P);
+            if isempty(obj.PulseTemplate)
+                B=obj.Transient.PulseGenerator.getParam(); obj.PulseTemplate=B.toStruct();
+            end
             if isnan(obj.InitialVerticalScale)
                 transientParam=obj.Transient.getParam();
                 obj.InitialVerticalScale=transientParam.vertical_scale;
@@ -339,14 +374,14 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 S=obj.getParam('PulseParamServo'); obj.InitialBackStart=S.start_point;
             end
             initialPreset=P.conductance_ref;
-            [ref,read]=obj.findSteady(1,initialPreset);
+            [ref,read]=obj.findSteady(1,initialPreset,1);
             P.set(conductance_ref=ref);
             obj.Results.set(conductanceRef=ref,reference=struct(conductance=ref,VRead=read, ...
                 initialPreset=initialPreset,steadyResult=obj.Steady.Results.toStruct()));
             obj.pushParamSnapshot(); obj.saveData();
             for vi=1:numel(P.V_meas_list)
-                if vi==1, gss=ref; else, [gss,read]=obj.findSteady(1,P.conductance_ref); end
-                back=obj.prepareBack(vi,gss,read);
+                if vi==1, gss=ref; else, [gss,read]=obj.findSteady(1,P.conductance_ref,vi); end
+                back=obj.prepareBack(vi,gss,read,1);
                 if P.gate_count>0
                     gate=obj.collectGate(vi,back);
                     if isempty(obj.Results.gate), obj.Results.gate=gate;
@@ -383,7 +418,11 @@ classdef RetentionAdaptive < TestModes.BaseMode
             for bi=1:maxB
                 if toc(started)>=maxT, break; end
                 if needSteady
-                    [gss,read]=obj.findSteady(wi,P.conductance_ref);
+                    [gss,read]=obj.findSteady(wi,P.conductance_ref,vi);
+                    if wi>1 && backEnabled
+                        [back,gss,read]=obj.prepareBack(vi,gss,read,wi);
+                        record.initialVBack=back;
+                    end
                     record.G_ss(end+1)=gss; needSteady=false;
                     if backEnabled, seeker=obj.newFeedback(back); end
                 end
@@ -474,15 +513,10 @@ classdef RetentionAdaptive < TestModes.BaseMode
             obj.Results.windows(slot)=record;
         end
 
-        function [gss,read]=findSteady(obj,wi,ref)
-            P=obj.getParam(); B=obj.Transient.PulseGenerator.getParam();
-            F=obj.Steady.getParam(); blocks=obj.steadyBlocks(P,wi);
-            obj.Steady.PulseGenerator.update_parameter(desc_V_up_start=P.V_base+P.V_desc, ...
-                desc_V_dn_start=P.V_base-P.V_desc,V_rest=P.V_base,desc_V_step=B.desc_V_step, ...
-                desc_t_pulse=B.desc_t_pulse,desc_t_edge=B.desc_t_edge, ...
-                desc_t_period=B.desc_t_period,desc_t_delay=B.desc_t_delay, ...
-                block_repeat=blocks,repeat=F.FastFrame_count, ...
-                base_time=P.base_time,loadZ=B.loadZ,skip_meas=true);
+        function [gss,read]=findSteady(obj,wi,ref,vi)
+            P=obj.getParam();
+            batch=obj.atWindow(P.batch_counts,wi,numel(P.horizontal_windows),'batch_counts');
+            obj.configureStages(vi,wi,1,obj.initialBack(P.V_meas_list(vi)),batch>1);
             obj.Steady.update_parameter(conductance_ref=ref,target_length=P.steady_min_length, ...
                 min_vertical_scale=P.min_vertical_scale,is_resetting=true);
             for k=1:P.steady_attempts
@@ -497,7 +531,6 @@ classdef RetentionAdaptive < TestModes.BaseMode
 
         function configureTransient(obj,vi,wi,count,gss,read,mode,back,enabled)
             P=obj.getParam(); win=P.horizontal_windows(wi);
-            blocks=obj.atWindow(P.block_counts,wi,numel(P.horizontal_windows),'block_counts');
             rate=P.target_record_length/win;
             peak=NaN; referenceWindow=NaN; scale=obj.InitialVerticalScale;
             if strcmp(mode,'source') && wi>1
@@ -523,40 +556,48 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 vertical_reference_window=referenceWindow, ...
                 min_baseline_points=P.min_baseline_points,baseline_estimator=P.baseline_estimator, ...
                 baseline_guard=P.baseline_guard,skip_init_shutdown=false);
-            obj.Transient.PulseGenerator.update_parameter(V_rest=P.V_base, ...
-                desc_V_up_start=P.V_base+P.V_desc,desc_V_dn_start=P.V_base-P.V_desc, ...
-                V_meas=P.V_base+P.V_meas_list(vi),V_back=back,meas_t_pulse=win, ...
-                base_time=P.base_time,end_base_time=NaN,block_repeat=blocks,back_enabled=enabled, ...
-                repeat=count,skip_meas=false,trigger_state=1,capture_margin=10e-6);
+            obj.configureStages(vi,wi,count,back,enabled);
         end
 
-        function back=prepareBack(obj,vi,gss,read)
+        function configureStages(obj,vi,wi,count,back,enabled)
+            P=obj.getParam(); F=obj.Steady.getParam(); S=obj.Servo.getParam();
+            fc=obj.conditioningRepeat(P,wi,F.FastFrame_count);
+            sc=obj.conditioningRepeat(P,wi,S.FastFrame_count);
+            cfg=obj.windowPulse(P,obj.PulseTemplate,vi,wi,count,back,enabled);
+            generators={obj.Transient.PulseGenerator,obj.Steady.PulseGenerator,obj.Servo.PulseGenerator};
+            copies={cfg,cfg,cfg}; copies{2}.skip_meas=true;
+            copies{2}.repeat=fc; copies{3}.repeat=sc;
+            % A terminal no-back window has no executable back servo. Keep its
+            % dormant generator valid as one shot; never repeat that plateau.
+            if ~enabled, copies{3}.repeat=1; end
+            for k=1:numel(generators)
+                names=fieldnames(copies{k}); values=struct2cell(copies{k});
+                args=reshape([names.';values.'],1,[]);
+                generators{k}.update_parameter(args{:});
+            end
+            obj.Steady.update_parameter(FastFrame_count=fc);
+            obj.Servo.update_parameter(FastFrame_count=sc);
+        end
+
+        function [back,gss,read]=prepareBack(obj,vi,gss,read,wi)
             % Full original mode/controller, bounded continuation as in legacy retention.
-            P=obj.getParam(); B=obj.Transient.PulseGenerator.getParam();
-            S=obj.Servo.getParam(); batch=obj.atWindow(P.batch_counts,1,numel(P.horizontal_windows),'batch_counts');
-            required=max([S.target_length,P.gate_count,batch]);
+            P=obj.getParam(); S=obj.Servo.getParam();
+            batch=obj.atWindow(P.batch_counts,wi,numel(P.horizontal_windows),'batch_counts');
+            required=max(S.target_length,batch);
+            if wi==1, required=max(required,P.gate_count); end
             obj.Servo.Transient.update_parameter(min_vertical_scale=P.min_vertical_scale);
             obj.Servo.update_parameter(conductance=gss,VRead=read,field_name='V_back', ...
                 vertical_scale=max(S.vertical_scale,P.min_vertical_scale), ...
-                sample_rate=max(1.5625,P.target_record_length/P.horizontal_windows(1)), ...
+                sample_rate=max(1.5625,P.target_record_length/P.horizontal_windows(wi)), ...
                 start_point=obj.initialBack(P.V_meas_list(vi)),target_length=required,is_resetting=false,stop_at_bound=true);
-            obj.Servo.PulseGenerator.update_parameter(V_rest=P.V_base, ...
-                desc_V_up_start=P.V_base+P.V_desc,desc_V_dn_start=P.V_base-P.V_desc, ...
-                desc_V_step=B.desc_V_step,desc_t_pulse=B.desc_t_pulse,desc_t_edge=B.desc_t_edge, ...
-                desc_t_period=B.desc_t_period,desc_t_delay=B.desc_t_delay,loadZ=B.loadZ, ...
-                V_meas=P.V_base+P.V_meas_list(vi),base_time=P.base_time, ...
-                block_repeat=obj.atWindow(P.block_counts,1,numel(P.horizontal_windows),'block_counts'), ...
-                back_t_pulse=B.back_t_pulse,t_edge=B.t_edge,back_enabled=true, ...
-                repeat=S.FastFrame_count,skip_meas=false,trigger_state=1);
-            entry=struct(VIndex=vi,V_meas=P.V_meas_list(vi),window=P.horizontal_windows(1), ...
+            obj.configureStages(vi,wi,batch,obj.initialBack(P.V_meas_list(vi)),true);
+            entry=struct(VIndex=vi,V_meas=P.V_meas_list(vi),windowIndex=wi,window=P.horizontal_windows(wi), ...
                 G_ss=gss,requiredLength=required,V_back=NaN,complete=false,runs={{}},recoveries=struct([]));
             slot=numel(obj.Results.preparation)+1;
             if isempty(obj.Results.preparation), obj.Results.preparation=entry;
             else, obj.Results.preparation(slot)=entry; end
             obj.Servo.initialize_BBZS();
             for attempt=1:5
-                obj.Servo.PulseGenerator.update_parameter(meas_t_pulse=P.horizontal_windows(1), ...
-                    capture_margin=10e-6,end_base_time=NaN);
                 obj.Servo.run(); R=obj.Servo.Results;
                 run=R.toStruct(); run.G_ss_used=gss; run.VRead_used=read;
                 entry.runs{end+1}=run; entry.V_back=R.paramTarget;
@@ -574,7 +615,8 @@ classdef RetentionAdaptive < TestModes.BaseMode
                     else, entry.recoveries(end+1)=recovery; end
                     obj.Results.preparation(slot)=entry; obj.saveData();
                     fprintf('Back servo at bound without convergence: refreshing local G_ss.\n');
-                    [gss,read]=obj.findSteady(1,P.conductance_ref);
+                    [gss,read]=obj.findSteady(wi,P.conductance_ref,vi);
+                    obj.configureStages(vi,wi,batch,obj.initialBack(P.V_meas_list(vi)),true);
                     recovery.G_ss=gss; recovery.VRead=read; recovery.complete=true;
                     recovery.steadyResult=obj.Steady.Results.toStruct();
                     entry.recoveries(end)=recovery; entry.G_ss=gss;
@@ -584,7 +626,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
                     obj.Servo.initialize_BBZS();
                 end
             end
-            error('RetentionAdaptive:Servo','Smallest-window V_back servo did not reach required stable length.');
+            error('RetentionAdaptive:Servo','Window %g s V_back servo did not reach required stable length.',P.horizontal_windows(wi));
         end
 
         function back=initialBack(obj,voltage)
@@ -603,7 +645,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
             batch=obj.atWindow(P.batch_counts,1,n,'batch_counts'); enabled=batch>1;
             remaining=P.gate_count; total=[]; delta=[]; points=[]; grid=[]; groups={};
             while remaining>0
-                [gss,read]=obj.findSteady(1,P.conductance_ref);
+                [gss,read]=obj.findSteady(1,P.conductance_ref,vi);
                 count=min(batch,remaining);
                 obj.configureTransient(vi,1,count,gss,read,'gate',back,enabled);
                 obj.Transient.run(); obj.CaptureRun=obj.CaptureRun+1; R=obj.Transient.Results;
@@ -669,7 +711,12 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 end
             end
             validateattributes(P.check_minimum_time_budget,{'logical','numeric'},{'scalar','binary'});
-            for wi=1:numel(P.horizontal_windows), obj.steadyBlocks(P,wi); end
+            F=obj.Steady.getParam(); S=obj.Servo.getParam();
+            for wi=1:numel(P.horizontal_windows)
+                obj.steadyBlocks(P,wi);
+                obj.conditioningRepeat(P,wi,F.FastFrame_count);
+                obj.conditioningRepeat(P,wi,S.FastFrame_count);
+            end
             if P.check_minimum_time_budget
                 F=obj.Steady.getParam(); B=obj.Transient.PulseGenerator.getParam();
                 minimum=TestModes.RetentionAdaptive.minimumWindowSeconds(P.toStruct(),F.toStruct(),B.toStruct());

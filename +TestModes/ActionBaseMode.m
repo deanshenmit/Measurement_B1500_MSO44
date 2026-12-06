@@ -68,6 +68,7 @@ classdef ActionBaseMode < TestModes.BaseMode
         end
         
         function run(obj)
+            Utils.measurementCheckpoint();
             % OVERRIDE RUN: Intercept data logging for high-freq actions.
 
             % 1. Provide a temporary dummy Results object so runExp() doesn't crash

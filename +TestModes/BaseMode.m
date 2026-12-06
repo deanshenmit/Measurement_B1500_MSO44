@@ -318,6 +318,7 @@ classdef BaseMode < handle
         end
 
         function run(obj)
+            Utils.measurementCheckpoint();
             if isempty(obj.Logger)
                 obj.Results = Utils.ConfigManager();
                 obj.runExp();

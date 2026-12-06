@@ -97,8 +97,10 @@ The current RetentionAdaptive dashboard shares50 descending blocks per shot
 across FSS, Servo and measurement. A1000-block conditioning budget gives20 FSS/Servo
 repeats (about20.08s of conditioning); measurement counts remain unchanged.
 The parent copies the full pulse template into all three independent instances.
-Servo measurement/back pulses and acquisition/transfer add time. Strict convergence
-and gate exposure checks remain enabled. Deploy only while the workstation is idle.
+Servo measurement/back pulses and acquisition/transfer add time. FSS uses a
+600-second budget across attempts, checked between instrument operations. The
+shared worker accepts a cooperative stop request for the current experiment.
+See scripts/README.md for the stop command and verification steps.
 
 ```matlab
 globalCfg.selectedMode = 'IVSweep';     % pick from Utils.ModeList.show()

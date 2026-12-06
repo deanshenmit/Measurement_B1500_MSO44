@@ -558,6 +558,7 @@ classdef MSO44_Controller < handle
             obj.LastAcquisitionWait=info;
             started=tic; previous=-1; previousState=NaN;
             while true
+                Utils.measurementCheckpoint();
                 state=obj.query('ACQuire:STATE?',true);
                 if obj.AcqState.IsFastFrame
                     actual=obj.query('ACQuire:NUMFRAMESACQuired?',true);
@@ -662,6 +663,7 @@ classdef MSO44_Controller < handle
                 obj.disconnect(); % Never send commands into a pending binary response.
                 replacement=[]; after=struct([]); finalIdentity=struct([]);
                 try
+                    Utils.measurementCheckpoint();
                     replacement=factory();
                     replacement.StoredReadRecoveryFactory=[]; % One reconnect only.
                     after=replacement.captureIdentity();
@@ -772,6 +774,7 @@ classdef MSO44_Controller < handle
                 fprintf('MSO44 waveform download: %d frame(s), %d points/frame, %.3g MB/frame.\n', ...
                     numel(distinctFrames),recLen,2*recLen/1e6);
                 for k=1:numel(distinctFrames)
+                    Utils.measurementCheckpoint();
                     frame=distinctFrames(k);
                     if obj.AcqState.IsFastFrame
                         hardwareFrame=frame;
@@ -977,6 +980,10 @@ classdef MSO44_Controller < handle
             catch ME
                 info=obj.LastWaveformTransfer;
                 obj.LastWaveformTransfer.elapsedSeconds=toc(clock);
+                if ismember(ME.identifier,{'LabMeasurement:Cancelled','FindSteadyState:TimeBudget'})
+                    obj.disconnect();
+                    rethrow(ME);
+                end
                 failure=MException('MSO44:WaveformTransferFailed', ...
                     ['CH%d frame %d download failed during %s: payload %d/%d bytes ' ...
                     '(header declares %g), elapsed %.3g s, read timeout %.3g s. %s ' ...
@@ -991,8 +998,11 @@ classdef MSO44_Controller < handle
             % Numeric read ignores embedded LF bytes; payload length comes from
             % the checked header, never from a terminator search or buffer flush.
             bytes=zeros(count,1,'uint8');
-            received=0;
+            received=0; checkpoint=tic;
             while received<count
+                if toc(checkpoint)>=.1
+                    Utils.measurementCheckpoint(); checkpoint=tic;
+                end
                 remaining=obj.LastWaveformTransfer.timeoutSeconds-toc(clock);
                 assert(remaining>0,'MSO44:BinaryTimeout','Waveform response exceeded its read budget.');
                 % VISA quantizes Timeout. Passing budget-toc (e.g.119.9994)

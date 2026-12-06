@@ -24,7 +24,8 @@ PROTOCOL
   named .m under Data/RemoteControl/Probes. No shell commands or parameter/code
   strings are accepted. A probe is executable code, not a hardware sandbox.
   Types: ping, run, shutdown. Shutdown is processed between jobs only; it never
-  interrupts hardware. Result 'returned' means script returned, NOT that all
+  interrupts hardware. A per-job stop marker only requests abort at checkpoints
+  in dashboards. Result 'returned' means script returned, NOT that all
   experimental quality/count/data requirements passed. Inspect actual outputs.
 LOCKING / SAFETY
   One worker owns worker.lock. Each run also takes the SAME active.lock as SSH
@@ -139,7 +140,7 @@ while true
                     writeBytes(privateProbe,scriptBytes);
                     executeScript(root,privateProbe,true);
                 else
-                    executeScript(root,path,false);
+                    executeDashboard(root,path,fullfile(queueRoot,'stop',[id '.stop']));
                 end
                 clear executionLock
                 result.state='returned';
@@ -155,6 +156,14 @@ while true
     fprintf('CONTROL_JOB_END %s %s\n',id,result.state); idle=tic;
     if stop || strcmp(action,'once'), return; end
 end
+end
+
+function executeDashboard(projectRoot,path,stopFile)
+previous=getenv('LAB_MEASUREMENT_STOP_FILE');
+restore=onCleanup(@()setenv('LAB_MEASUREMENT_STOP_FILE',previous)); %#ok<NASGU>
+setenv('LAB_MEASUREMENT_STOP_FILE',stopFile);
+Utils.measurementCheckpoint();
+executeScript(projectRoot,path,false);
 end
 
 function executeScript(projectRoot,path,isProbe)

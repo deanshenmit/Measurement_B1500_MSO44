@@ -44,6 +44,7 @@ classdef FindSteadyState < TestModes.BaseMode
       count before downloading. acquisitionArm retains the pretrigger wait. sequence.acquisitionWait,
       acquisitionSetup/acquisitionFailure and transferFailure retain diagnostics.
       Missing frames or transfer failures stop once; never re-fire automatically.
+      Each completed block batch checkpoints its raw waveforms and fit evidence.
 
     OUTPUT TREE
       TIAGain                 V/A.
@@ -217,6 +218,7 @@ classdef FindSteadyState < TestModes.BaseMode
                 sequence = struct() ...
             );
             while ~is_done
+                Utils.measurementCheckpoint();
                 idx = idx + 1;
                 P.vertical_scale = obj.Scope.setVertical(P.chIdx,max(P.vertical_scale,P.min_vertical_scale));
                 assert(P.vertical_scale>=P.min_vertical_scale,'FindSteadyState:VerticalRange', ...
@@ -313,7 +315,13 @@ classdef FindSteadyState < TestModes.BaseMode
                 y_max = max(abs(y_sequence)) + y_span;
                 P.vertical_scale = max([1e-3,P.min_vertical_scale,y_max/2]);
 
+                if blockMode
+                    obj.Results.sequence(idx).waveform=waveforms;
+                    obj.Results.set(converged=false,terminationReason='conditioning');
+                    obj.saveData();
+                end
                 obj.updateMonitor();
+                Utils.measurementCheckpoint();
             end
             
             obj.Results.set( ...

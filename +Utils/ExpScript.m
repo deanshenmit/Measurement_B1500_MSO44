@@ -91,6 +91,7 @@ scopeObj = [];
 testInstance = [];  
 
 try
+    Utils.measurementCheckpoint();
     % --- Connect to B1500 ---
     if globalCfg.B1500_on
         fprintf('Connecting to B1500... ');

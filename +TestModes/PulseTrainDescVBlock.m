@@ -249,10 +249,12 @@ classdef PulseTrainDescVBlock < TestModes.PulseGenerator
             obj.B1500.write('CN 1'); obj.B1500.write('SPUPD 1');
             obj.B1500.write(sprintf('STGP 1,%d',P.trigger_state));
             obj.B1500.checkCommandErrors(obj.B1500.query('ERRX?'));
+            Utils.measurementCheckpoint(obj.CachedALWG.Timing.total_time+5);
             obj.B1500.write('SRP');
             started=tic;
             deadline=obj.CachedALWG.Timing.total_time+P.execution_timeout_margin;
             while true
+                Utils.measurementCheckpoint();
                 status=strtrim(obj.B1500.query('SPST?'));
                 assert(~isempty(status) && ismember(status(1),'01'), ...
                     'PulseTrainDescVBlock:Status','Invalid SPST? response.');

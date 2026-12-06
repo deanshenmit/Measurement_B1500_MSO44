@@ -49,7 +49,8 @@ classdef RetentionAdaptive < TestModes.BaseMode
       includes earliest consecutive FSS acceptance plus one unrounded source
       batch; preset/IO/arming/extra attempts need additional margin.
       max_batches=30,max_window_seconds=20000 checked between
-      calls. steady_attempts=3,steady_min_length=30. V_meas_diff=-.2 shapes the
+      calls. steady_attempts=3,steady_min_length=30. steady_max_seconds
+      bounds the entire steady-state stage across attempts at instrument checkpoints. V_meas_diff=-.2 shapes the
       auto back start if .PulseParamServo.self.start_point=NaN.
       Each V_meas first runs the COMPLETE PulseParamServo at the smallest window,
       then gate_count=10000 gate shots, then source windows. Servo paramTarget seeds
@@ -162,7 +163,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 check_minimum_time_budget=false, ...
                 max_recoveries=5, ...
                 recover_after_empty=3, ...
-                steady_attempts=3, ...
+                steady_attempts=3,steady_max_seconds=600, ...
                 steady_min_length=30, ...
                 gate_count=1e4, ...
                 gate_check=true);
@@ -515,6 +516,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
 
         function [gss,read]=findSteady(obj,wi,ref,vi)
             P=obj.getParam();
+            deadline=Utils.measurementCheckpoint(0,P.steady_max_seconds); %#ok<NASGU>
             batch=obj.atWindow(P.batch_counts,wi,numel(P.horizontal_windows),'batch_counts');
             obj.configureStages(vi,wi,1,obj.initialBack(P.V_meas_list(vi)),batch>1);
             obj.Steady.update_parameter(conductance_ref=ref,target_length=P.steady_min_length, ...
@@ -735,6 +737,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
             assert(any(strcmp(P.baseline_estimator,{'leading','time_bins'})), ...
                 'RetentionAdaptive:BaselineEstimator','Unknown baseline_estimator.');
             validateattributes(P.gate_count,{'numeric'},{'scalar','integer','nonnegative'});
+            validateattributes(P.steady_max_seconds,{'numeric'},{'scalar','real','finite','positive'});
             validateattributes(P.steady_attempts,{'numeric'},{'scalar','integer','positive'});
             validateattributes(P.max_recoveries,{'numeric'},{'scalar','integer','nonnegative'});
             validateattributes(P.recover_after_empty,{'numeric'},{'scalar','integer','positive'});

@@ -285,3 +285,7 @@ progress. Legacy `start()` remains unchanged. Completion polling now waits for
 BOTH stopped state and the full frame count within its existing budget, so a
 lagging stopped counter can catch up without another acquisition. A persistently
 short count still fails and never causes an automatic pulse retry.
+
+SCPI control queries report the command and the original I/O failure. Failed
+queries abort without draining an unknown reply or recursively sending commands.
+Exact stopped-capture recovery still applies to waveform payload failures.

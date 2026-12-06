@@ -110,11 +110,10 @@ globalCfg.cooldownTime = 1; % Seconds
 
 testOverrides = struct();
 testOverrides.global.gateSafetyEnabled = true;
-% Keep all target counts; acquire the shortest window in100-frame batches.
-% At12.5MS/s the actual125k-point records need12.5M points per batch;
-% the class default1000 frames exceeds SampleTransient's31.25M-point budget.
+% Keep all target counts. The actual MSO44 reported a limit of 40 FastFrames
+% at 125000 points per record in the shortest-window timebase.
 testOverrides.RetentionAdaptive.self = struct( ...
-    batch_counts=[100 10 1],max_batches=[300 30 30],baseline_estimator='time_bins', ...
+    batch_counts=[40 10 1],max_batches=[750 30 30],baseline_estimator='time_bins', ...
     steady_min_length=30,steady_attempts=1,steady_max_seconds=600, ...
     block_counts=50,conditioning_block_budget=1000, ...
     check_minimum_time_budget=true,max_window_seconds=[20000 20000 86400]);
@@ -125,7 +124,7 @@ testOverrides.RetentionAdaptive.FindSteadyState.self = struct( ...
     FastFrame_count=20,error_threshold=3e-3,min_steps=4,stable_batches=2,max_steps=12);
 % Shared50 blocks/shot in FSS, Servo and measurement; FSS/Servo repeat is
 % budget/block_counts =1000/50=20 (~20.08s conditioning before IO) per window.
-% Real measurement frame counts remain[100 10 1]. The steady-state stage
+% Real measurement batch counts are [40 10 1]. The steady-state stage
 % stops on its wall-time or iteration budget if convergence is unverified.
 % Use real pre-meas baseline time bins when sufficiently sampled; keep original
 % quality tolerances and raw waveforms.50mV/div avoids observed20mV/div clipping.

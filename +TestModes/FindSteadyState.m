@@ -44,7 +44,8 @@ classdef FindSteadyState < TestModes.BaseMode
       count before downloading. acquisitionArm retains the pretrigger wait. sequence.acquisitionWait,
       acquisitionSetup/acquisitionFailure and transferFailure retain diagnostics.
       Missing frames or transfer failures stop once; never re-fire automatically.
-      Each completed block batch checkpoints its raw waveforms and fit evidence.
+      FindSteadyStateCheckpoint stores the latest active block run in the MAT
+      file. The regular Results tree retains completed runs and fit evidence.
 
     OUTPUT TREE
       TIAGain                 V/A.
@@ -319,6 +320,14 @@ classdef FindSteadyState < TestModes.BaseMode
                     obj.Results.sequence(idx).waveform=waveforms;
                     obj.Results.set(converged=false,terminationReason='conditioning');
                     obj.saveData();
+                    if ~isempty(obj.Logger)
+                        % sync() flushes finished runs only. Save the active run
+                        % separately so an abrupt process exit leaves its last batch.
+                        pulse = obj.PulseGenerator.getParam();
+                        checkpoint = struct(batch=idx,params=P.toStruct(), ...
+                            pulse=pulse.toStruct(),results=obj.Results.toStruct());
+                        obj.Logger.saveConfig('FindSteadyStateCheckpoint',checkpoint);
+                    end
                 end
                 obj.updateMonitor();
                 Utils.measurementCheckpoint();

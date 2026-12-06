@@ -633,6 +633,7 @@ only plotted units change, and each displayed window is capped at5000 points.
 
 RetentionAdaptive shares a 600-second FSS budget across attempts. Checks include
 conductance preset actions, pulse waits and waveform transfer. A blocking
-instrument call can delay timeout handling. Completed FSS batches are saved
-with their raw waveforms. The experiment dashboard uses two stable checks, a
+instrument call can delay timeout handling. The active FSS saves a separate
+MAT checkpoint after each batch, including its raw waveforms. Completed FSS
+runs are retained in the normal Results tree. The experiment dashboard uses two stable checks, a
 3 mV residual band and a 30-frame extrapolation, with at most 12 batches.

@@ -885,51 +885,20 @@ classdef MSO44_Controller < handle
             pause(0.005);
         end
         
-        % Helper wrapper for queries
+        % A timeout can leave a late reply on the connection. Do not
+        % recursively resend a command or drain an unknown response as data.
         function resp = query(obj, cmd, isNum)
-            if nargin < 3
-                isNum = false;
-            end
-            writeline(obj.VisaObj, cmd);
+            if nargin < 3, isNum = false; end
             try
-                resp = readline(obj.VisaObj);
-                resp = strtrim(resp);
+                resp = obj.queryOnce(cmd);
+                assert(~isempty(resp),'MSO44:EmptyReply','No response received.');
                 if isNum
                     resp = str2double(resp);
-                    if isnan(resp)
-                        error('NoneNumericOutput');
-                    end
+                    assert(isfinite(resp),'MSO44:InvalidReply','Expected a finite numeric response.');
                 end
-            catch
-                warning('Readline error!');
-                maxWaitTime = 120; 
-                num2read = 10000;
-                t = tic;
-                
-                while toc(t) < maxWaitTime
-                    try
-                        rawStream = read(obj.VisaObj, num2read, 'uint8');
-                        
-                        if isempty(rawStream)
-                            resp = obj.query(cmd, isNum);
-                            return;
-                        else
-                            pause(0.5);
-                        end
-                        
-                    catch ME
-                        if contains(ME.identifier, 'Timeout') || contains(ME.message, 'Timeout')
-                            resp = obj.query(cmd, isNum);
-                            return;
-                        else
-                            break;
-                        end
-                    end
-                    
-                    pause(0.2);
-                end
-                error('MSO44:ReadError', 'Error occurred while flushing read buffer: %s\n', ...
-                    ME.message);
+            catch cause
+                failure = MException('MSO44:ReadError','SCPI query %s failed: %s',cmd,cause.message);
+                throw(addCause(failure,cause));
             end
         end
 

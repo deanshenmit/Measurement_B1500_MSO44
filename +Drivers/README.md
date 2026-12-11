@@ -312,3 +312,7 @@ trigger setup once. Read-back still includes holdoff, trigger source/mode, and
 FastFrame capacity. The setup never starts acquisition.
 Vertical scale read-back can also reconnect under the same stopped-state and
 record-length checks. The replacement connection reads the existing scale.
+
+If a trigger-state poll loses its reply after arming and before pulses, the
+driver can verify the existing acquisition is still armed on a new
+connection. It waits for READY there without issuing another START.

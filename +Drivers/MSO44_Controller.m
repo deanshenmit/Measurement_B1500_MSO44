@@ -288,7 +288,7 @@ classdef MSO44_Controller < handle
             try
                 verticalScale=obj.query(command,true);
             catch original
-                obj.reconnectStoppedSetup(original);
+                obj.reconnectSetup(original,0);
                 verticalScale=obj.query(command,true);
                 fprintf('MSO44: confirmed vertical scale after stopped setup reconnect.\n');
             end
@@ -461,7 +461,12 @@ classdef MSO44_Controller < handle
             % READY means an AUX edge can be accepted (vendor printed2-1896).
             obj.PendingCapture=struct([]);
             obj.LastAcquisitionArm=struct();
-            rate=obj.query('HORizontal:SAMPLERate?',true);
+            try
+                rate=obj.query('HORizontal:SAMPLERate?',true);
+            catch original
+                obj.reconnectSetup(original,0);
+                rate=obj.query('HORizontal:SAMPLERate?',true);
+            end
             validateattributes(rate,{'numeric'},{'scalar','real','finite','positive'});
             duration=obj.AcqState.RecordLength/rate;
             if nargin<2, timeoutSeconds=max(5,1.1*duration+5); end
@@ -469,8 +474,17 @@ classdef MSO44_Controller < handle
             info=struct(recordDuration=duration,timeoutSeconds=timeoutSeconds, ...
                 elapsedSeconds=0,triggerState='',acquisitionState=NaN,ready=false,progress={{}});
             obj.LastAcquisitionArm=info; started=tic; obj.start();
+            recovered=false;
             while true
-                trigger=obj.query('TRIGger:STATE?'); state=obj.query('ACQuire:STATE?',true);
+                try
+                    trigger=obj.query('TRIGger:STATE?'); state=obj.query('ACQuire:STATE?',true);
+                catch original
+                    if recovered || toc(started)>=timeoutSeconds, rethrow(original); end
+                    obj.reconnectSetup(original,1);
+                    recovered=true;
+                    info.setupReadRecovery=original.message;
+                    trigger=obj.query('TRIGger:STATE?'); state=obj.query('ACQuire:STATE?',true);
+                end
                 info.elapsedSeconds=toc(started); info.triggerState=trigger; info.acquisitionState=state;
                 info.progress{end+1}=struct(elapsedSeconds=info.elapsedSeconds,triggerState=trigger,state=state);
                 info.ready=state==1 && strcmpi(strtrim(trigger),'READY');
@@ -520,7 +534,7 @@ classdef MSO44_Controller < handle
             try
                 info=obj.prepareBlockAcquisitionOnce(expectedFrames);
             catch original
-                obj.reconnectStoppedSetup(original);
+                obj.reconnectSetup(original,0);
                 try
                     info=obj.prepareBlockAcquisitionOnce(expectedFrames);
                     info.setupReadRecovery=original.message;
@@ -536,7 +550,7 @@ classdef MSO44_Controller < handle
     end
 
     methods (Access=private)
-        function reconnectStoppedSetup(obj,original)
+        function reconnectSetup(obj,original,expectedState)
             if ~strcmp(original.identifier,'MSO44:ReadError') || isempty(obj.StoredReadRecoveryFactory)
                 rethrow(original);
             end
@@ -548,9 +562,9 @@ classdef MSO44_Controller < handle
                 factory=obj.StoredReadRecoveryFactory;
                 replacement=factory();
                 assert(startsWith(replacement.query('*IDN?'),'TEKTRONIX,MSO44,') && ...
-                    replacement.query('ACQuire:STATE?',true)==0 && ...
+                    replacement.query('ACQuire:STATE?',true)==expectedState && ...
                     replacement.query('HORizontal:RECOrdlength?',true)==obj.AcqState.RecordLength, ...
-                    'MSO44:SetupChanged','Reconnect did not verify a stopped scope with the negotiated record length.');
+                    'MSO44:SetupChanged','Reconnect did not verify the expected state and negotiated record length.');
                 obj.VisaObj=replacement.VisaObj;
                 obj.PollAvailableBytes=replacement.PollAvailableBytes;
                 obj.Connected=replacement.Connected;

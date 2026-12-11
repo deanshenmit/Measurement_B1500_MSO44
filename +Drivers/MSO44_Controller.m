@@ -606,23 +606,26 @@ classdef MSO44_Controller < handle
             started=tic; previous=-1; previousState=NaN;
             while true
                 Utils.measurementCheckpoint();
-                state=obj.query('ACQuire:STATE?',true);
-                info.acquisitionState=state;
-                obj.LastAcquisitionWait=info;
-                if obj.AcqState.IsFastFrame
-                    try
+                state=NaN;
+                try
+                    state=obj.query('ACQuire:STATE?',true);
+                    info.acquisitionState=state;
+                    obj.LastAcquisitionWait=info;
+                    if obj.AcqState.IsFastFrame
                         actual=obj.query('ACQuire:NUMFRAMESACQuired?',true);
-                    catch original
-                        if state~=0 || ~strcmp(original.identifier,'MSO44:ReadError') || ...
-                                isempty(obj.StoredReadRecoveryFactory) || isempty(obj.LastVerifiedCapture) || ...
-                                ~isfield(obj.LastAcquisitionArm,'ready') || ~obj.LastAcquisitionArm.ready
-                            rethrow(original);
-                        end
-                        info.countReadRecovery=obj.recoverStoppedCount(expectedFrames,original);
-                        actual=str2double(info.countReadRecovery.captureIdentity.frames);
+                    else
+                        actual=obj.query('ACQuire:NUMACq?',true);
                     end
-                else
-                    actual=obj.query('ACQuire:NUMACq?',true);
+                catch original
+                    if ~obj.AcqState.IsFastFrame || (isfinite(state) && state~=0) || ...
+                            ~strcmp(original.identifier,'MSO44:ReadError') || ...
+                            isempty(obj.StoredReadRecoveryFactory) || isempty(obj.LastVerifiedCapture) || ...
+                            ~isfield(obj.LastAcquisitionArm,'ready') || ~obj.LastAcquisitionArm.ready
+                        rethrow(original);
+                    end
+                    info.countReadRecovery=obj.recoverStoppedCount(expectedFrames,original);
+                    actual=str2double(info.countReadRecovery.captureIdentity.frames);
+                    state=0; % Verified stopped on the fresh connection.
                 end
                 elapsed=toc(started);
                 info.actualFrames=actual; info.acquisitionState=state; info.elapsedSeconds=elapsed;
@@ -928,8 +931,8 @@ classdef MSO44_Controller < handle
 
     methods (Access = private)
         function proof=recoverStoppedCount(obj,expectedFrames,original)
-            % READY was observed on this arm and the failed poll confirmed
-            % stopped acquisition. Close the ambiguous stream without writes.
+            % READY was observed on this arm. The failed poll either saw a
+            % stopped state or lost the state reply. Close without writes.
             bytesSource=obj.VisaObj;
             obj.Connected=false;
             delete(bytesSource);

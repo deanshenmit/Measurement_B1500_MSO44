@@ -73,6 +73,10 @@ checks length/SHA256 before replacing each file and leaves other caches intact.
 Point offline analysis at the fetched folder explicitly; a catalog refresh
 alone does not download the corresponding MAT files.
 
+Long experiments can produce four-digit and longer fragment numbers. The
+logger consolidates these in numeric order and includes them in oversized
+output and cleanup.
+
 delete-data.sh retains the unique-query and confirmation workflow, but now moves
 the output into remote Data/.RemoteTrash/<operation-ID> before removing its row.
 The original path and record are saved beside it; there is no automatic permanent

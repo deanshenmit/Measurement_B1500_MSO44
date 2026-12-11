@@ -339,14 +339,12 @@ classdef DataLogger < handle
 
             % 1. Discover all numbered fragments for this type
             allVars = who(obj.MatFileObj);
-            pattern = sprintf('^%s_\\d{3}$', typeName);
-            fragNames = allVars(~cellfun('isempty', regexp(allVars, pattern)));
+            fragNames = obj.numberedFragments(allVars,typeName);
         
             if isempty(fragNames)
                 return; % Nothing to consolidate
             end
         
-            fragNames = sort(fragNames); % Ensure chronological order
             nFragments = length(fragNames);
             fprintf('Consolidating %d %s fragments...\n', nFragments, typeName);
         
@@ -428,8 +426,9 @@ classdef DataLogger < handle
             allVars = who(obj.MatFileObj);
         
             % Identify obsolete fragment variables
-            obsoletePattern = '^(Params|Results)_\d{3}$';
-            fragVars = allVars(~cellfun('isempty', regexp(allVars, obsoletePattern)));
+            paramFrags = obj.numberedFragments(allVars,'Params');
+            resultFrags = obj.numberedFragments(allVars,'Results');
+            fragVars = [paramFrags(:); resultFrags(:)];
         
             if isempty(fragVars)
                 return; % Nothing to clean up
@@ -453,8 +452,6 @@ classdef DataLogger < handle
             if ~isempty(oversizedResults)
                 oversizePath = fullfile(obj.FolderPath, 'OversizedData.mat');
                 oversizeFile = matfile(oversizePath, 'Writable', true);
-                resultsPattern = '^Results_\d{3}$';
-                resultFrags = sort(fragVars(~cellfun('isempty', regexp(fragVars, resultsPattern))));
                 for k = 1:length(resultFrags)
                     frag = obj.MatFileObj.(resultFrags{k});
                     pruned = obj.pruneToPathSet(frag, oversizedResults);
@@ -722,6 +719,16 @@ classdef DataLogger < handle
     end
 
     methods (Access = private)
+        function names=numberedFragments(~,allNames,typeName)
+            pattern = sprintf('^%s_(\\d{3,})$',typeName);
+            indices = regexp(allNames,pattern,'tokens','once');
+            matching = ~cellfun('isempty',indices);
+            numbers = cellfun(@(tokens)str2double(tokens{1}),indices(matching));
+            [~,order] = sort(numbers);
+            names = allNames(matching);
+            names = names(order);
+        end
+
         function syncInternal(obj, typeName, isFinal)
             % Only takes 'Params' or 'Results'. Automatically finds the tracker.
             tracker = obj.(typeName); 

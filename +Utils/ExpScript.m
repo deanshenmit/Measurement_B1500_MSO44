@@ -197,6 +197,8 @@ catch ME
         end
     end
 
+    fprintf('Measurement error [%s]: %s\n', ME.identifier, ME.message);
+
     % CRASH RECOVERY
         % If it crashes, the Monitor Window is still open showing the last frame!
         % You can verify this by looking at testInstance.MonitorFigHandle

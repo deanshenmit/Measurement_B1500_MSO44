@@ -775,11 +775,9 @@ classdef MSO44_Controller < handle
                     replacement=factory();
                     replacement.StoredReadRecoveryFactory=[]; % One waveform retry only.
                     after=replacement.captureIdentity();
-                    if isempty(after.recordLength) && strcmp(after.state,identity.state) && ...
-                            strcmp(after.fastFrame,identity.fastFrame) && strcmp(after.frames,identity.frames) && ...
-                            strcmp(after.timestamps,identity.timestamps)
-                        % This socket lost the record-length reply. Every
-                        % other identity field, including timestamps, matched.
+                    if obj.incompleteCaptureMatches(identity,after)
+                        % A missing reply leaves the proof incomplete. Verify
+                        % every field before reading on another connection.
                         incompleteIdentity=after;
                         replacement.Connected=false;
                         delete(replacement.VisaObj);
@@ -1034,6 +1032,12 @@ classdef MSO44_Controller < handle
                 ~isempty(regexp(identity.timestamps,'\d+:.*\d{2}\.\d{2}\.\d{4}','once'));
         end
 
+        function yes=incompleteCaptureMatches(~,expected,actual)
+            fields={'state','fastFrame','frames','recordLength','timestamps'};
+            yes=~actual.recoverable && all(cellfun(@(field) ...
+                isempty(actual.(field)) || strcmp(actual.(field),expected.(field)),fields));
+        end
+
         function reply=queryOnce(obj,command)
             % Identity proof must never flush, recurse or silently retry.
             writeline(obj.VisaObj,command); reply=strtrim(char(readline(obj.VisaObj)));
@@ -1068,19 +1072,20 @@ classdef MSO44_Controller < handle
             % Read uint8 first: typecast must never see an odd/truncated payload.
             previousTimeout=obj.VisaObj.Timeout;
             timeout=ceil(max(previousTimeout,120));
+            headerTimeout=timeout;
+            if 2*recLen<=250000, headerTimeout=ceil(max(previousTimeout,15)); end
             restore=onCleanup(@()obj.restoreTimeout(previousTimeout));
             clock=tic;
             obj.LastWaveformTransfer=struct(channel=channel,frame=frame, ...
                 recordLength=recLen,expectedBytes=2*recLen,declaredBytes=NaN, ...
                 receivedBytes=0,phase='synchronization',timeoutSeconds=previousTimeout, ...
-                elapsedSeconds=0,readChunkBytes=16384,chunkTimeoutSeconds=10, ...
+                elapsedSeconds=0,headerTimeoutSeconds=headerTimeout,readChunkBytes=16384,chunkTimeoutSeconds=10, ...
                 transport=class(obj.VisaObj),availableBytePolling=obj.PollAvailableBytes,complete=false);
             try
                 % Frame selection is a control query. Keep its normal timeout;
                 % only the binary transfer needs the deep-record budget.
                 assert(str2double(obj.queryOnce('*OPC?'))==1,'MSO44:TransferBusy', ...
                     'Frame selection has not completed before CURVe?.');
-                obj.VisaObj.Timeout=timeout;
                 obj.LastWaveformTransfer.phase='header';
                 obj.LastWaveformTransfer.timeoutSeconds=timeout;
                 clock=tic;
@@ -1111,6 +1116,8 @@ classdef MSO44_Controller < handle
                 obj.LastWaveformTransfer.elapsedSeconds=toc(clock);
             catch ME
                 info=obj.LastWaveformTransfer;
+                failedTimeout=info.timeoutSeconds;
+                if strcmp(info.phase,'header'), failedTimeout=info.headerTimeoutSeconds; end
                 obj.LastWaveformTransfer.elapsedSeconds=toc(clock);
                 if ismember(ME.identifier,{'LabMeasurement:Cancelled','FindSteadyState:TimeBudget'})
                     obj.disconnect();
@@ -1121,7 +1128,7 @@ classdef MSO44_Controller < handle
                     '(header declares %g), elapsed %.3g s, read timeout %.3g s. %s ' ...
                     'Transfer was not retried; acquisition was not repeated.'], ...
                     channel,frame,info.phase,info.receivedBytes,info.expectedBytes, ...
-                    info.declaredBytes,toc(clock),info.timeoutSeconds,ME.message);
+                    info.declaredBytes,toc(clock),failedTimeout,ME.message);
                 failure=addCause(failure,ME); throw(failure);
             end
         end
@@ -1135,7 +1142,11 @@ classdef MSO44_Controller < handle
                 if toc(checkpoint)>=.1
                     Utils.measurementCheckpoint(); checkpoint=tic;
                 end
-                remaining=obj.LastWaveformTransfer.timeoutSeconds-toc(clock);
+                budget=obj.LastWaveformTransfer.timeoutSeconds;
+                if strcmp(obj.LastWaveformTransfer.phase,'header')
+                    budget=obj.LastWaveformTransfer.headerTimeoutSeconds;
+                end
+                remaining=budget-toc(clock);
                 assert(remaining>0,'MSO44:BinaryTimeout','Waveform response exceeded its read budget.');
                 % VISA quantizes Timeout. Passing budget-toc (e.g.119.9994)
                 % at every read produces a warning for almost every segment.
@@ -1167,7 +1178,7 @@ classdef MSO44_Controller < handle
                 if strcmp(obj.LastWaveformTransfer.phase,'payload')
                     obj.LastWaveformTransfer.receivedBytes=received;
                 end
-                assert(toc(clock)<=obj.LastWaveformTransfer.timeoutSeconds, ...
+                assert(toc(clock)<=budget, ...
                     'MSO44:BinaryTimeout','Waveform response exceeded its read budget.');
             end
         end

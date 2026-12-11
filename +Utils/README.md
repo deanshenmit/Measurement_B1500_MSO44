@@ -76,6 +76,8 @@ alone does not download the corresponding MAT files.
 Long experiments can produce four-digit and longer fragment numbers. The
 logger consolidates these in numeric order and includes them in oversized
 output and cleanup.
+On measurement failure, ExpScript logs the error identifier and message after
+instrument cleanup and before consolidating the partial MAT.
 
 delete-data.sh retains the unique-query and confirmation workflow, but now moves
 the output into remote Data/.RemoteTrash/<operation-ID> before removing its row.

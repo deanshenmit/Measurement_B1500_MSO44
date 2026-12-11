@@ -728,11 +728,25 @@ classdef MSO44_Controller < handle
                 failed=obj.LastWaveformTransfer;
                 obj.disconnect(); % Never send commands into a pending binary response.
                 replacement=[]; after=struct([]); finalIdentity=struct([]);
+                incompleteIdentity=struct([]);
                 try
                     Utils.measurementCheckpoint();
                     replacement=factory();
-                    replacement.StoredReadRecoveryFactory=[]; % One reconnect only.
+                    replacement.StoredReadRecoveryFactory=[]; % One waveform retry only.
                     after=replacement.captureIdentity();
+                    if isempty(after.recordLength) && strcmp(after.state,identity.state) && ...
+                            strcmp(after.fastFrame,identity.fastFrame) && strcmp(after.frames,identity.frames) && ...
+                            strcmp(after.timestamps,identity.timestamps)
+                        % This socket lost the record-length reply. Every
+                        % other identity field, including timestamps, matched.
+                        incompleteIdentity=after;
+                        replacement.Connected=false;
+                        delete(replacement.VisaObj);
+                        Utils.measurementCheckpoint();
+                        replacement=factory();
+                        replacement.StoredReadRecoveryFactory=[];
+                        after=replacement.captureIdentity();
+                    end
                     assert(Drivers.MSO44_Controller.sameCapture(identity,after), ...
                         'MSO44:CaptureChanged','Stored capture identity changed; refusing read recovery.');
                     fprintf('MSO44: reconnecting to download the SAME stopped capture; no acquisition repeated.\n');
@@ -747,12 +761,13 @@ classdef MSO44_Controller < handle
                     replacement.Connected=false; % Ownership transferred to this driver.
                     recovery=struct(attempted=true,complete=true,captureIdentity=identity, ...
                         originalFailure=struct(identifier=original.identifier,message=original.message), ...
-                        failedTransfer=failed,verifiedIdentity=after);
+                        failedTransfer=failed,verifiedIdentity=after,incompleteIdentity=incompleteIdentity);
                 catch second
                     if ~isempty(replacement), replacement.disconnect(); end
                     obj.LastWaveformTransfer=failed;
                     obj.LastWaveformTransfer.readRecovery=struct(attempted=true,complete=false, ...
                         captureIdentity=identity,verifiedIdentity=after,finalIdentity=finalIdentity, ...
+                        incompleteIdentity=incompleteIdentity, ...
                         originalFailure=struct(identifier=original.identifier,message=original.message), ...
                         failedTransfer=failed,identifier=second.identifier,message=second.message);
                     failure=MException('MSO44:StoredReadRecoveryFailed', ...

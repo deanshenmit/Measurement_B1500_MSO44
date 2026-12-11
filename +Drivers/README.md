@@ -294,6 +294,11 @@ The per-frame selection *OPC? uses the regular control timeout. The longer
 binary read timeout applies from CURVe? onward. Recovery still requires the
 identical stopped capture before reading it again.
 
+If the replacement connection loses only the record-length reply while the
+stopped state, frame count and exact timestamps match, the driver can verify
+the full identity on one additional connection. It still retries the waveform
+transfer at most once and stops on any verified identity mismatch.
+
 If a FastFrame state query loses its reply, or confirms stopped before a count
 query loses its reply, the native driver can reconnect once without arming the scope. It
 requires a READY result from this arm, matching count and record length, every

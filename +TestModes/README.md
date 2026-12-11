@@ -213,9 +213,11 @@ For EACH V_meas, before any source window:
 The full servo uses `PulseTrainDescVBlock` through nested SampleTransient,
 including actual horizontal negotiation, guarded post-back residual volts and
 FastFrame rearm spacing. The BBZS/MPC controller and constants are unchanged.
-Like legacy retention, it can continue up to5 full mode calls. Required predicted
-stable length is max(configured servo target_length, gate_count, smallest-window
-batch_counts). Failure to reach it stops before gate/source; it never labels an
+It can continue up to five full mode calls. Required predicted stable length
+is the larger of the configured servo target and the window's batch size. Each
+gate batch starts with its own FindSteadyState, so `gate_count` determines the
+total number of samples to collect. Failure to reach the servo criterion stops
+before gate/source; it never labels an
 unconverged value optimal. `Results.preparation` saves each run/result/target,
 G_ss, required length and completion flag. Raw servo captures are archived under
 PulseParamServo/SampleTransient. The original optional start_point is remembered

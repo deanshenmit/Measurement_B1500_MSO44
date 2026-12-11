@@ -56,7 +56,9 @@ classdef RetentionAdaptive < TestModes.BaseMode
       then gate_count=10000 gate shots, then source windows. Servo paramTarget seeds
       gate and EVERY source window; subsequent source feedback stays local.
       Servo uses the original BBZS factory, at most5 full continuation runs;
-      required stable length=max(configured target_length,gate_count,first batch).
+      required stable length=max(configured target_length,window batch size).
+      Each gate batch has its own FindSteadyState, so the gate shot total
+      does not represent a continuous train.
       At a measured servo bound without natural convergence, return early,
       preset the fixed common reference and rerun FindSteadyState to update LOCAL
       G_ss/VRead, then restart the servo/controller from the configured initial
@@ -586,7 +588,6 @@ classdef RetentionAdaptive < TestModes.BaseMode
             P=obj.getParam(); S=obj.Servo.getParam();
             batch=obj.atWindow(P.batch_counts,wi,numel(P.horizontal_windows),'batch_counts');
             required=max(S.target_length,batch);
-            if wi==1, required=max(required,P.gate_count); end
             obj.Servo.Transient.update_parameter(min_vertical_scale=P.min_vertical_scale);
             obj.Servo.update_parameter(conductance=gss,VRead=read,field_name='V_back', ...
                 vertical_scale=max(S.vertical_scale,P.min_vertical_scale), ...

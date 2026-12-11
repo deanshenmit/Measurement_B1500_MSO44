@@ -299,3 +299,9 @@ fails, the native driver can reconnect once without arming the scope. It
 requires a READY result from this arm, matching count and record length, every
 frame timestamp in order, and a capture different from the previous verified
 one. The identity is read back twice and pinned until waveform transfer.
+
+Block trigger setup runs before arming. If a SCPI query loses its reply, the
+driver closes the ambiguous connection and verifies the MSO44 identity, stopped
+state and negotiated record length on a new connection before repeating the
+trigger setup once. Read-back still includes holdoff, trigger source/mode, and
+FastFrame capacity. The setup never starts acquisition.

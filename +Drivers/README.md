@@ -289,3 +289,7 @@ short count still fails and never causes an automatic pulse retry.
 SCPI control queries report the command and the original I/O failure. Failed
 queries abort without draining an unknown reply or recursively sending commands.
 Exact stopped-capture recovery still applies to waveform payload failures.
+
+The per-frame selection *OPC? uses the regular control timeout. The longer
+binary read timeout applies from CURVe? onward. Recovery still requires the
+identical stopped capture before reading it again.

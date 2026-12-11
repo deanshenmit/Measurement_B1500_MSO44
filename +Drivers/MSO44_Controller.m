@@ -909,18 +909,21 @@ classdef MSO44_Controller < handle
             previousTimeout=obj.VisaObj.Timeout;
             timeout=ceil(max(previousTimeout,120));
             restore=onCleanup(@()obj.restoreTimeout(previousTimeout));
-            obj.VisaObj.Timeout=timeout;
             clock=tic;
             obj.LastWaveformTransfer=struct(channel=channel,frame=frame, ...
                 recordLength=recLen,expectedBytes=2*recLen,declaredBytes=NaN, ...
-                receivedBytes=0,phase='header',timeoutSeconds=timeout, ...
+                receivedBytes=0,phase='synchronization',timeoutSeconds=previousTimeout, ...
                 elapsedSeconds=0,readChunkBytes=16384,chunkTimeoutSeconds=10, ...
                 transport=class(obj.VisaObj),availableBytePolling=obj.PollAvailableBytes,complete=false);
             try
-                obj.LastWaveformTransfer.phase='synchronization';
+                % Frame selection is a control query. Keep its normal timeout;
+                % only the binary transfer needs the deep-record budget.
                 assert(str2double(obj.queryOnce('*OPC?'))==1,'MSO44:TransferBusy', ...
                     'Frame selection has not completed before CURVe?.');
+                obj.VisaObj.Timeout=timeout;
                 obj.LastWaveformTransfer.phase='header';
+                obj.LastWaveformTransfer.timeoutSeconds=timeout;
+                clock=tic;
                 writeline(obj.VisaObj,'CURVe?');
                 header=obj.readWaveformBytes(2,clock);
                 obj.LastWaveformTransfer.headerBytes=header';
@@ -958,7 +961,7 @@ classdef MSO44_Controller < handle
                     '(header declares %g), elapsed %.3g s, read timeout %.3g s. %s ' ...
                     'Transfer was not retried; acquisition was not repeated.'], ...
                     channel,frame,info.phase,info.receivedBytes,info.expectedBytes, ...
-                    info.declaredBytes,toc(clock),timeout,ME.message);
+                    info.declaredBytes,toc(clock),info.timeoutSeconds,ME.message);
                 failure=addCause(failure,ME); throw(failure);
             end
         end

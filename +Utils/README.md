@@ -78,6 +78,8 @@ logger consolidates these in numeric order and includes them in oversized
 output and cleanup.
 On measurement failure, ExpScript logs the error identifier and message after
 instrument cleanup and before consolidating the partial MAT.
+ExpScript uses VISA LAN for the MSO44 when `globalCfg.scopeTransport` is set
+to `'visa-lan'`. The default applies when that field is absent.
 
 delete-data.sh retains the unique-query and confirmation workflow, but now moves
 the output into remote Data/.RemoteTrash/<operation-ID> before removing its row.

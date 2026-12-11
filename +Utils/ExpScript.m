@@ -12,6 +12,7 @@ ARGUMENTS
     .selectedMode    string or int (passed to Utils.ModeList.select)
     .Wafer, .Chip, .Dut, .Comments  - folder-name fragments
     .B1500_on, .MSO44_on            - bool flags for hardware presence
+    .scopeTransport                 - optional 'visa-lan' for MSO44 VXI-11
     .repeatCount                    - outer loop count
     .cooldownTime                   - seconds between runs
     .mode                           - 'experiment' (forwarded to DataLogger)
@@ -103,7 +104,12 @@ try
     % --- Connect to MSO44 ---
     if globalCfg.MSO44_on
         fprintf('Connecting to MSO44... ');
-        scopeObj = Drivers.MSO44_Controller();
+        if isfield(globalCfg,'scopeTransport') && strcmp(globalCfg.scopeTransport,'visa-lan')
+            scopeObj = Drivers.MSO44_Controller.connectVisaLan();
+            fprintf('VISA LAN. ');
+        else
+            scopeObj = Drivers.MSO44_Controller();
+        end
         fprintf('SUCCESS.\n');
     end
 

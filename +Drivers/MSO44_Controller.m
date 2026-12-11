@@ -163,6 +163,13 @@ classdef MSO44_Controller < handle
     end
     
     methods (Static)
+        function scope=connectVisaLan()
+            % Keep VXI-11 for both the normal connection and stored-read recovery.
+            resource='TCPIP0::18.25.5.255::inst0::INSTR';
+            reconnect=@()Drivers.MSO44_Controller(visadev(resource),true);
+            scope=Drivers.MSO44_Controller(visadev(resource),false,reconnect);
+        end
+
         function yes=sameCapture(before,after)
             yes=before.recoverable && after.recoverable && isequal(before,after);
         end

@@ -89,6 +89,7 @@ globalCfg.selectedMode = 'RetentionAdaptive';
 
 globalCfg.B1500_on = true;
 globalCfg.MSO44_on = true;
+globalCfg.scopeTransport = 'visa-lan'; % MSO44 VXI-11, separate from the raw Socket Server.
 
 % Define how many times to repeat the experiment (e.g., for statistical 
 % analysis)

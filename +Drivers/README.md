@@ -5,9 +5,13 @@ This package wraps the physical instruments behind a thin MATLAB API. There are 
 | File | Instrument | Bus | Role |
 | --- | --- | --- | --- |
 | [B1500_Controller.m](B1500_Controller.m) | Keysight B1500A semiconductor parameter analyzer | GPIB0::17::INSTR | SMU + SPGU/ALWG |
-| [MSO44_Controller.m](MSO44_Controller.m) | Tektronix MSO44 mixed-signal oscilloscope | Native TCP 18.25.5.255:4000 | FastFrame waveform capture |
+| [MSO44_Controller.m](MSO44_Controller.m) | Tektronix MSO44 mixed-signal oscilloscope | VISA LAN (VXI-11) or native TCP 18.25.5.255:4000 | FastFrame waveform capture |
 
 Both classes are `handle`-typed. They are instantiated **once per experiment** by `Utils.ExpScript` (and never by analysis code) and passed by reference into every TestMode constructor.
+
+`globalCfg.scopeTransport = 'visa-lan'` selects the existing VXI-11 resource
+for both acquisition and reconnects. Workflows without this setting use the
+native Socket Server transport.
 
 Failed stored-capture recovery retains the original transfer failure and both
 capture identities (plus a final identity if reached). A mismatch still refuses

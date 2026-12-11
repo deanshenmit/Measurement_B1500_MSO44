@@ -310,8 +310,11 @@ driver closes the ambiguous connection and verifies the MSO44 identity, stopped
 state and negotiated record length on a new connection before repeating the
 trigger setup once. Read-back still includes holdoff, trigger source/mode, and
 FastFrame capacity. The setup never starts acquisition.
-Vertical scale read-back can also reconnect under the same stopped-state and
-record-length checks. The replacement connection reads the existing scale.
+Vertical scale read-back can also reconnect and verify the scope identity and
+stopped state. FastFrame memory repartitioning can change the record length
+before the next horizontal negotiation, so this scale-only read does not
+compare it with the previous cache. Trigger setup and arming still check the
+negotiated length.
 
 If a trigger-state poll loses its reply after arming and before pulses, the
 driver can verify the existing acquisition is still armed on a new

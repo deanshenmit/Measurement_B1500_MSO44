@@ -288,7 +288,9 @@ classdef MSO44_Controller < handle
             try
                 verticalScale=obj.query(command,true);
             catch original
-                obj.reconnectSetup(original,0);
+                % FastFrame can repartition memory before the next timebase
+                % negotiation. The vertical-scale read has no record dependency.
+                obj.reconnectSetup(original,0,false);
                 verticalScale=obj.query(command,true);
                 fprintf('MSO44: confirmed vertical scale after stopped setup reconnect.\n');
             end
@@ -550,7 +552,8 @@ classdef MSO44_Controller < handle
     end
 
     methods (Access=private)
-        function reconnectSetup(obj,original,expectedState)
+        function reconnectSetup(obj,original,expectedState,requireRecordMatch)
+            if nargin<4, requireRecordMatch=true; end
             if ~strcmp(original.identifier,'MSO44:ReadError') || isempty(obj.StoredReadRecoveryFactory)
                 rethrow(original);
             end
@@ -561,10 +564,17 @@ classdef MSO44_Controller < handle
                 Utils.measurementCheckpoint();
                 factory=obj.StoredReadRecoveryFactory;
                 replacement=factory();
-                assert(startsWith(replacement.query('*IDN?'),'TEKTRONIX,MSO44,') && ...
-                    replacement.query('ACQuire:STATE?',true)==expectedState && ...
-                    replacement.query('HORizontal:RECOrdlength?',true)==obj.AcqState.RecordLength, ...
-                    'MSO44:SetupChanged','Reconnect did not verify the expected state and negotiated record length.');
+                identity=replacement.query('*IDN?');
+                assert(startsWith(identity,'TEKTRONIX,MSO44,'), ...
+                    'MSO44:SetupChanged','Unexpected scope identity on setup reconnect: %s.',identity);
+                state=replacement.query('ACQuire:STATE?',true);
+                assert(state==expectedState,'MSO44:SetupChanged', ...
+                    'Setup reconnect acquisition state %g; expected %g.',state,expectedState);
+                if requireRecordMatch
+                    recordLength=replacement.query('HORizontal:RECOrdlength?',true);
+                    assert(recordLength==obj.AcqState.RecordLength,'MSO44:SetupChanged', ...
+                        'Setup reconnect record length %g; expected %g.',recordLength,obj.AcqState.RecordLength);
+                end
                 obj.VisaObj=replacement.VisaObj;
                 obj.PollAvailableBytes=replacement.PollAvailableBytes;
                 obj.Connected=replacement.Connected;

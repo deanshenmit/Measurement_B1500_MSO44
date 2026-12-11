@@ -293,3 +293,9 @@ Exact stopped-capture recovery still applies to waveform payload failures.
 The per-frame selection *OPC? uses the regular control timeout. The longer
 binary read timeout applies from CURVe? onward. Recovery still requires the
 identical stopped capture before reading it again.
+
+If the state reply confirms stopped but the subsequent FastFrame count query
+fails, the native driver can reconnect once without arming the scope. It
+requires a READY result from this arm, matching count and record length, every
+frame timestamp in order, and a capture different from the previous verified
+one. The identity is read back twice and pinned until waveform transfer.

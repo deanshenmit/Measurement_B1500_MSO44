@@ -157,6 +157,8 @@ classdef MSO44_Controller < handle
         );
         Connected = false;
         PollAvailableBytes = false;
+        LastVerifiedCapture = struct([])
+        PendingCapture = struct([])
         StoredReadRecoveryFactory = [] % Native stopped-capture reconnect; injectable offline.
     end
     
@@ -450,6 +452,8 @@ classdef MSO44_Controller < handle
         function info=armBlockAcquisition(obj,timeoutSeconds)
             % Block-only readiness guard. ARMED is still filling pretrigger RAM;
             % READY means an AUX edge can be accepted (vendor printed2-1896).
+            obj.PendingCapture=struct([]);
+            obj.LastAcquisitionArm=struct();
             rate=obj.query('HORizontal:SAMPLERate?',true);
             validateattributes(rate,{'numeric'},{'scalar','real','finite','positive'});
             duration=obj.AcqState.RecordLength/rate;
@@ -560,8 +564,20 @@ classdef MSO44_Controller < handle
             while true
                 Utils.measurementCheckpoint();
                 state=obj.query('ACQuire:STATE?',true);
+                info.acquisitionState=state;
+                obj.LastAcquisitionWait=info;
                 if obj.AcqState.IsFastFrame
-                    actual=obj.query('ACQuire:NUMFRAMESACQuired?',true);
+                    try
+                        actual=obj.query('ACQuire:NUMFRAMESACQuired?',true);
+                    catch original
+                        if state~=0 || ~strcmp(original.identifier,'MSO44:ReadError') || ...
+                                isempty(obj.StoredReadRecoveryFactory) || isempty(obj.LastVerifiedCapture) || ...
+                                ~isfield(obj.LastAcquisitionArm,'ready') || ~obj.LastAcquisitionArm.ready
+                            rethrow(original);
+                        end
+                        info.countReadRecovery=obj.recoverStoppedCount(expectedFrames,original);
+                        actual=str2double(info.countReadRecovery.captureIdentity.frames);
+                    end
                 else
                     actual=obj.query('ACQuire:NUMACq?',true);
                 end
@@ -647,6 +663,10 @@ classdef MSO44_Controller < handle
                 results=obj.getWaveformOnce(chIndices,frameIndices); return;
             end
             identity=obj.captureIdentity();
+            if ~isempty(obj.PendingCapture)
+                assert(Drivers.MSO44_Controller.sameCapture(obj.PendingCapture,identity), ...
+                    'MSO44:CaptureChanged','Recovered count identity changed before waveform download.');
+            end
             % Only frozen FastFrame acquisitions with real timestamps can be
             % recovered. A live/ordinary capture retains the single-read path.
             if ~identity.recoverable
@@ -694,6 +714,8 @@ classdef MSO44_Controller < handle
                     failure=addCause(addCause(failure,original),second); throw(failure);
                 end
             end
+            obj.LastVerifiedCapture=identity;
+            obj.PendingCapture=struct([]);
             for k=1:numel(results), results(k).waveformTransfer.readRecovery=recovery; end
         end
 
@@ -862,6 +884,42 @@ classdef MSO44_Controller < handle
     end
 
     methods (Access = private)
+        function proof=recoverStoppedCount(obj,expectedFrames,original)
+            % READY was observed on this arm and the failed poll confirmed
+            % stopped acquisition. Close the ambiguous stream without writes.
+            bytesSource=obj.VisaObj;
+            obj.Connected=false;
+            delete(bytesSource);
+            replacement=[];
+            try
+                Utils.measurementCheckpoint();
+                factory=obj.StoredReadRecoveryFactory;
+                replacement=factory();
+                candidate=replacement.captureIdentity();
+                frames=regexp(candidate.timestamps,'(?:^|,)"?(\d+):\s*\d{2}\.','tokens');
+                indices=cellfun(@(item)str2double(item{1}),frames);
+                assert(candidate.recoverable && str2double(candidate.frames)==expectedFrames && ...
+                    str2double(candidate.recordLength)==obj.AcqState.RecordLength && ...
+                    isequal(indices(:).',1:expectedFrames) && ...
+                    ~strcmp(candidate.timestamps,obj.LastVerifiedCapture.timestamps), ...
+                    'MSO44:CaptureChanged','Missing a fresh stopped capture with the requested full frame count.');
+                assert(Drivers.MSO44_Controller.sameCapture(candidate,replacement.captureIdentity()), ...
+                    'MSO44:CaptureChanged','Candidate capture changed during count recovery.');
+                proof=struct(originalError=original.message,captureIdentity=candidate);
+                obj.VisaObj=replacement.VisaObj;
+                obj.PollAvailableBytes=replacement.PollAvailableBytes;
+                obj.Connected=replacement.Connected;
+                replacement.Connected=false;
+                obj.PendingCapture=candidate;
+                fprintf('MSO44: verified full stopped capture after frame-count reconnect; no acquisition repeated.\n');
+            catch cause
+                if ~isempty(replacement), replacement.disconnect(); end
+                failure=MException('MSO44:CountRecoveryFailed', ...
+                    'Frame-count recovery could not verify the stopped capture: %s',cause.message);
+                throw(addCause(addCause(failure,original),cause));
+            end
+        end
+
         function identity=captureIdentity(obj)
             state=obj.queryOnce('ACQuire:STATE?');
             fast=obj.queryOnce('HORizontal:FASTframe:STATE?');

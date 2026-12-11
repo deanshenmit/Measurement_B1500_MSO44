@@ -310,3 +310,5 @@ driver closes the ambiguous connection and verifies the MSO44 identity, stopped
 state and negotiated record length on a new connection before repeating the
 trigger setup once. Read-back still includes holdoff, trigger source/mode, and
 FastFrame capacity. The setup never starts acquisition.
+Vertical scale read-back can also reconnect under the same stopped-state and
+record-length checks. The replacement connection reads the existing scale.

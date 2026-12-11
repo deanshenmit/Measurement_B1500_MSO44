@@ -284,7 +284,14 @@ classdef MSO44_Controller < handle
                  obj.write(sprintf('%s:BANdwidth:GLOBal %E', cmdGroup, bandwidth));
             end
 
-            verticalScale = obj.query(sprintf('%s:SCAle?', cmdGroup), true);
+            command=sprintf('%s:SCAle?',cmdGroup);
+            try
+                verticalScale=obj.query(command,true);
+            catch original
+                obj.reconnectStoppedSetup(original);
+                verticalScale=obj.query(command,true);
+                fprintf('MSO44: confirmed vertical scale after stopped setup reconnect.\n');
+            end
             fprintf('MSO44 Vertical setting:\n scale = %E V/div\n', verticalScale);
         end
 
@@ -513,33 +520,13 @@ classdef MSO44_Controller < handle
             try
                 info=obj.prepareBlockAcquisitionOnce(expectedFrames);
             catch original
-                if ~strcmp(original.identifier,'MSO44:ReadError') || isempty(obj.StoredReadRecoveryFactory)
-                    rethrow(original);
-                end
-                obj.Connected=false;
-                delete(obj.VisaObj);
-                replacement=[];
+                obj.reconnectStoppedSetup(original);
                 try
-                    Utils.measurementCheckpoint();
-                    factory=obj.StoredReadRecoveryFactory;
-                    replacement=factory();
-                    assert(startsWith(replacement.query('*IDN?'),'TEKTRONIX,MSO44,') && ...
-                        replacement.query('ACQuire:STATE?',true)==0 && ...
-                        replacement.query('HORizontal:RECOrdlength?',true)==obj.AcqState.RecordLength, ...
-                        'MSO44:SetupChanged','Reconnect did not verify a stopped scope with the negotiated record length.');
-                    obj.VisaObj=replacement.VisaObj;
-                    obj.PollAvailableBytes=replacement.PollAvailableBytes;
-                    obj.Connected=replacement.Connected;
-                    replacement.Connected=false;
                     info=obj.prepareBlockAcquisitionOnce(expectedFrames);
                     info.setupReadRecovery=original.message;
                     obj.LastAcquisitionSetup=info;
                     fprintf('MSO44: verified trigger configuration after setup reconnect, before arming.\n');
                 catch cause
-                    if ~isempty(replacement) && replacement.Connected
-                        replacement.Connected=false;
-                        delete(replacement.VisaObj);
-                    end
                     failure=MException('MSO44:SetupRecoveryFailed', ...
                         'Pre-arm trigger setup could not be verified after reconnect: %s',cause.message);
                     throw(addCause(addCause(failure,original),cause));
@@ -549,6 +536,36 @@ classdef MSO44_Controller < handle
     end
 
     methods (Access=private)
+        function reconnectStoppedSetup(obj,original)
+            if ~strcmp(original.identifier,'MSO44:ReadError') || isempty(obj.StoredReadRecoveryFactory)
+                rethrow(original);
+            end
+            obj.Connected=false;
+            delete(obj.VisaObj);
+            replacement=[];
+            try
+                Utils.measurementCheckpoint();
+                factory=obj.StoredReadRecoveryFactory;
+                replacement=factory();
+                assert(startsWith(replacement.query('*IDN?'),'TEKTRONIX,MSO44,') && ...
+                    replacement.query('ACQuire:STATE?',true)==0 && ...
+                    replacement.query('HORizontal:RECOrdlength?',true)==obj.AcqState.RecordLength, ...
+                    'MSO44:SetupChanged','Reconnect did not verify a stopped scope with the negotiated record length.');
+                obj.VisaObj=replacement.VisaObj;
+                obj.PollAvailableBytes=replacement.PollAvailableBytes;
+                obj.Connected=replacement.Connected;
+                replacement.Connected=false;
+            catch cause
+                if ~isempty(replacement) && replacement.Connected
+                    replacement.Connected=false;
+                    delete(replacement.VisaObj);
+                end
+                failure=MException('MSO44:SetupRecoveryFailed', ...
+                    'Pre-arm configuration could not be verified after reconnect: %s',cause.message);
+                throw(addCause(addCause(failure,original),cause));
+            end
+        end
+
         function info=prepareBlockAcquisitionOnce(obj,expectedFrames)
             % Own repeated AUX triggering and verify actual holdoff and capacity.
             obj.setTriggerEdge();

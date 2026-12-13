@@ -206,7 +206,8 @@ For EACH V_meas, before any source window:
 
 1. Use the initial reference FSS result (first voltage), or preset+FSS (later voltages).
 2. Run the COMPLETE `PulseParamServo` at the smallest window with back enabled.
-3. Acquire `gate_count` smallest-window gate shots using its returned V_back.
+3. Preset and verify the local steady state, then acquire `gate_count`
+   smallest-window gate shots using the fitted V_back.
 4. Collect source windows, EACH seeded with that same fitted V_back; their
    subsequent back feedback remains local because window widths differ.
 
@@ -214,9 +215,10 @@ The full servo uses `PulseTrainDescVBlock` through nested SampleTransient,
 including actual horizontal negotiation, guarded post-back residual volts and
 FastFrame rearm spacing. The BBZS/MPC controller and constants are unchanged.
 It can continue up to five full mode calls. Required predicted stable length
-is the larger of the configured servo target and the window's batch size. Each
-gate batch starts with its own FindSteadyState, so `gate_count` determines the
-total number of samples to collect. Failure to reach the servo criterion stops
+is the larger of the configured servo target and the window's batch size.
+Back-enabled gate acquisition reuses the verified G_ss and VRead across
+FastFrame batches. Terminal gate shots without a back pulse still recondition
+individually. Failure to reach the servo criterion stops
 before gate/source; it never labels an
 unconverged value optimal. `Results.preparation` saves each run/result/target,
 G_ss, required length and completion flag. Raw servo captures are archived under

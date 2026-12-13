@@ -57,8 +57,9 @@ classdef RetentionAdaptive < TestModes.BaseMode
       gate and EVERY source window; subsequent source feedback stays local.
       Servo uses the original BBZS factory, at most5 full continuation runs;
       required stable length=max(configured target_length,window batch size).
-      Each gate batch has its own FindSteadyState, so the gate shot total
-      does not represent a continuous train.
+      For back-enabled gate shots, preset and verify a local steady state once
+      after Servo, then reuse G_ss and VRead across FastFrame batches. A terminal
+      shot without a back pulse still reconditions before each shot.
       At a measured servo bound without natural convergence, return early,
       preset the fixed common reference and rerun FindSteadyState to update LOCAL
       G_ss/VRead, then restart the servo/controller from the configured initial
@@ -648,7 +649,9 @@ classdef RetentionAdaptive < TestModes.BaseMode
             batch=obj.atWindow(P.batch_counts,1,n,'batch_counts'); enabled=batch>1;
             remaining=P.gate_count; total=[]; delta=[]; points=[]; grid=[]; groups={};
             while remaining>0
-                [gss,read]=obj.findSteady(1,P.conductance_ref,vi);
+                if isempty(groups) || ~enabled
+                    [gss,read]=obj.findSteady(1,P.conductance_ref,vi);
+                end
                 count=min(batch,remaining);
                 obj.configureTransient(vi,1,count,gss,read,'gate',back,enabled);
                 obj.Transient.run(); obj.CaptureRun=obj.CaptureRun+1; R=obj.Transient.Results;

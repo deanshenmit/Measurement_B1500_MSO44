@@ -97,6 +97,8 @@ The current RetentionAdaptive dashboard shares50 descending blocks per shot
 across FSS, Servo and measurement. A1000-block conditioning budget gives20 FSS/Servo
 repeats (about20.08s of conditioning); measurement counts remain unchanged.
 The parent copies the full pulse template into all three independent instances.
+Gate acquisition verifies steady state once after Servo and reuses it across
+back-enabled FastFrame batches.
 Servo measurement/back pulses and acquisition/transfer add time. FSS uses a
 600-second budget across attempts, checked between instrument operations. The
 shared worker accepts a cooperative stop request for the current experiment.

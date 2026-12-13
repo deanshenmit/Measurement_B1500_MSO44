@@ -42,6 +42,8 @@ from the dedicated Servo. Gate and the first source window share the same
 successful preparation. Later back-enabled windows reuse G_ss and VRead
 while fitting V_back for their width. Only a bound-unconverged Servo asks FSS
 to refresh G_ss within a preparation. The two modes capture their own feedback.
+Servo diagnostic rounding adds idle time at V_base after the back pulse to
+keep its physical measurement pulse width equal to the formal measurement's.
 Legacy full acquisitions remain available with `response_only=false`.
 
 ## How to Find What You Need

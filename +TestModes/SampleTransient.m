@@ -39,6 +39,9 @@ classdef SampleTransient < TestModes.BaseMode
       response_only=false preserves the legacy full record. When true, the
       acquisition and stored data cover only [meas_start, meas_start+width);
       the scope must read back coverage within one sample. The pulse width is fixed.
+      fixed_meas_width=false allows legacy diagnostic-window rounding to extend
+      the plateau. Set it for a separate back-enabled Servo that must fit the
+      same physical measurement pulse as response-only acquisition.
       The same capture includes end-at-base diagnostic when back_enabled.
       End base dwell is automatically >=max(base_time, 2*baseline_guard +
       (min_baseline_points+2)/actual_sample_rate); back pulse width is unchanged.
@@ -147,6 +150,7 @@ classdef SampleTransient < TestModes.BaseMode
                 all_frames = true, ...
                 min_baseline_points = 8, ...
                 response_only = false, ... % block acquisition around the measurement response only
+                fixed_meas_width = false, ... % keep plateau fixed when acquiring back diagnostics
                 baseline_estimator = 'leading', ...
                 baseline_guard = 50e-6, ...
                 max_record_length = 31.25e6, ...
@@ -436,8 +440,14 @@ classdef SampleTransient < TestModes.BaseMode
                     actualStart+actualDuration>=desiredEnd, ...
                     'SampleTransient:Readback','Unable to obtain requested scope coverage after rounding.');
                 extra=actualStart+actualDuration-requestedTiming.capture_end;
-                obj.PulseGenerator.update_parameter(meas_t_pulse=requestedWidth+max(0,extra), ...
-                    capture_margin=max(10e-6,4/H.sample_rate));
+                extension=max(0,extra);
+                if P.fixed_meas_width
+                    assert(BP.back_enabled,'SampleTransient:FixedDiagnosticWidth', ...
+                        'Fixed-width diagnostic acquisition requires back-enabled Base padding.');
+                    extension=0;
+                end
+                obj.PulseGenerator.update_parameter(meas_t_pulse=requestedWidth+extension, ...
+                    capture_margin=max(10e-6,4/H.sample_rate)+max(0,extra-extension));
             end
             T=obj.PulseGenerator.CachedALWG.Timing;
             validateattributes(P.rearm_extra_time,{'numeric'},{'scalar','real','finite','nonnegative'});
@@ -457,7 +467,8 @@ classdef SampleTransient < TestModes.BaseMode
                 missing=max(0,requiredEnd-T.sequence_time);
                 if missing>0
                     % Extend only uncaptured V_base padding, never meas/back.
-                    margin=max(10e-6,4/H.sample_rate)+ceil(missing/1e-8)*1e-8;
+                    BP=obj.PulseGenerator.getParam();
+                    margin=BP.capture_margin+ceil(missing/1e-8)*1e-8;
                     obj.PulseGenerator.update_parameter(capture_margin=margin);
                     T=obj.PulseGenerator.CachedALWG.Timing;
                 end

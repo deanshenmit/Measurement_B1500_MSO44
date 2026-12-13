@@ -4,7 +4,15 @@ classdef RetentionAdaptive < TestModes.BaseMode
     PROTOCOL
       Start once with FindSteadyState and save the measured conductance_ref.
       Every window/recovery then SetConductance(ref) -> FindSteadyState, using
-      the actual local G_ss for frame selection (no strict equality to ref).
+      the actual local G_ss for frame selection in legacy full-record capture.
+      response_only=false preserves legacy diagnostic capture. When true,
+      formal gate/source record only the requested stimulus response.
+      Gate averages every acquired frame using VZero on D, and shares the
+      first source batch size. Separate FindSteadyState and PulseParamServo
+      preparations use their own diagnostics. Gate and first source reuse
+      G_ss, VRead and V_back from successful preparation. Later back-enabled
+      windows fit their V_back using the carried G_ss and VRead. Formal source
+      judges response frames by finite/unclipped data. Source delta is relative to the fitted DC cancellation G_ss*VRead.
       Each shot is ONLY block_counts(w) identical descending blocks -> one
       base_time at V_base -> meas. No pre pulse or separate warmup stage.
       batch_counts(w)>1: one back pulse and adaptive V_base end diagnostic; existing
@@ -148,6 +156,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 steady_block_counts=[], ...
                 conditioning_block_budget=[], ...
                 target_record_length=5000, ...
+                response_only=false, ...
                 min_vertical_scale=20e-3, ... % V/div, common hard floor for all acquisition stages
                 base_time=4e-3, ...
                 baseline_guard=50e-6, ...
@@ -187,6 +196,22 @@ classdef RetentionAdaptive < TestModes.BaseMode
 
         function [accepted,Q]=selectFrames(time,current,Gref,Vread,P,cap,yIncr,offset,T)
             t=time(:); n=size(current,2);
+            if isfield(P,'response_only') && P.response_only
+                clipped=any(abs((current+offset)*P.TIA_gain)>=cap-2*abs(yIncr),1);
+                finite=all(isfinite(current),1);
+                accepted=finite & ~clipped;
+                reason=repmat({''},1,n);
+                reason(clipped)={'clipped'};
+                reason(~finite)={'nonfinite'};
+                unknown=nan(1,n);
+                Q=struct(G_pre=unknown,baselineStd=unknown,baselineDrift=unknown, ...
+                    baselineCurrent=repmat(Gref*Vread,1,n),accepted=accepted,reason={reason}, ...
+                    tolerance=NaN,G_end=unknown,endStd=unknown,endDrift=unknown,endValid=false(1,n), ...
+                    baselineSampleIndices=[],baselineSampleTimes=[],baselineBeforeMeasCount=0, ...
+                    baselineStatistics=struct(method='steady_reference'),endStatistics=struct(), ...
+                    endSampleCount=0,endSampleTimes=[]);
+                return
+            end
             estimator='leading';
             if isfield(P,'baseline_estimator'), estimator=P.baseline_estimator; end
             initial=TestModes.SampleTransient.initialSampleIndices(t,T,P.min_baseline_points,estimator);
@@ -385,15 +410,15 @@ classdef RetentionAdaptive < TestModes.BaseMode
             obj.pushParamSnapshot(); obj.saveData();
             for vi=1:numel(P.V_meas_list)
                 if vi==1, gss=ref; else, [gss,read]=obj.findSteady(1,P.conductance_ref,vi); end
-                back=obj.prepareBack(vi,gss,read,1);
+                [back,gss,read]=obj.prepareBack(vi,gss,read,1);
                 if P.gate_count>0
-                    gate=obj.collectGate(vi,back);
+                    gate=obj.collectGate(vi,back,gss,read);
                     if isempty(obj.Results.gate), obj.Results.gate=gate;
                     else, obj.Results.gate(end+1)=gate; end
                     obj.saveData();
                 end
                 for wi=1:numel(P.horizontal_windows)
-                    record=obj.collectWindow(vi,wi,back);
+                    [record,gss,read]=obj.collectWindow(vi,wi,back,gss,read);
                     obj.updateMonitor(); obj.saveData();
                     if ~strcmp(record.status,'complete'), return; end
                 end
@@ -403,7 +428,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
         end
     end
     methods (Access=private)
-        function record=collectWindow(obj,vi,wi,back)
+        function [record,gss,read]=collectWindow(obj,vi,wi,back,gss,read)
             [P,G]=obj.getParam(); n=numel(P.horizontal_windows);
             target=obj.atWindow(P.target_counts,wi,n,'target_counts');
             batch=obj.atWindow(P.batch_counts,wi,n,'batch_counts'); backEnabled=batch>1;
@@ -417,8 +442,15 @@ classdef RetentionAdaptive < TestModes.BaseMode
             slot=numel(obj.Results.windows)+1;
             if isempty(obj.Results.windows), obj.Results.windows=record;
             else, obj.Results.windows(slot)=record; end
-            total=[]; delta=[]; points=[]; emptyBatches=0; needSteady=true; scaleFloor=0;
+            total=[]; delta=[]; points=[]; emptyBatches=0; needSteady=~P.response_only; scaleFloor=0;
             started=tic; seeker=[];
+            if P.response_only
+                if wi>1 && backEnabled
+                    [back,gss,read]=obj.prepareBack(vi,gss,read,wi);
+                    record.initialVBack=back;
+                end
+                record.G_ss=gss;
+            end
             for bi=1:maxB
                 if toc(started)>=maxT, break; end
                 if needSteady
@@ -428,7 +460,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
                         record.initialVBack=back;
                     end
                     record.G_ss(end+1)=gss; needSteady=false;
-                    if backEnabled, seeker=obj.newFeedback(back); end
+                    if backEnabled && ~P.response_only, seeker=obj.newFeedback(back); end
                 end
                 if toc(started)>=maxT, break; end
                 count=min(batch,target-record.acceptedCount);
@@ -445,12 +477,15 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 [ok,Q]=obj.selectFrames(R.timeVector,R.currentMatrix,gss,PP.VRead,q, ...
                     R.voltageCap,R.currentIncr*G.TIA_gain,PP.IOffset,T);
                 if isempty(total)
-                    keep=R.timeVector>=T.baseline_interval(1) & ...
-                        R.timeVector<record.window+(T.plateau_start-T.meas_start);
+                    keep=true(size(R.timeVector));
+                    if ~P.response_only
+                        keep=R.timeVector>=T.baseline_interval(1) & ...
+                            R.timeVector<record.window+(T.plateau_start-T.meas_start);
+                    end
                     record.timeVector=R.timeVector(keep);
                     total=zeros(nnz(keep),1); delta=total; points=total;
                 end
-                source=R.timeVector<T.plateau_end-T.meas_start;
+                source=P.response_only | R.timeVector<T.plateau_end-T.meas_start;
                 [total,delta,points]=obj.accumulate(record.timeVector,R.timeVector(source), ...
                     R.currentMatrix(source,ok),Q.baselineCurrent(ok),total,delta,points);
                 record.acceptedCount=record.acceptedCount+nnz(ok); record.attempts=record.attempts+count;
@@ -478,7 +513,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 end
                 Q.VRead=PP.VRead; Q.backEnabled=backEnabled;
                 Q.parameterNext=back; Q.predictedSequence=[]; Q.maxLength=NaN; Q.servoDone=false;
-                if backEnabled && any(Q.endValid)
+                if backEnabled && ~P.response_only && any(Q.endValid)
                     y=(Q.G_end(Q.endValid)-gss)*PP.VRead*G.TIA_gain;
                     S=obj.getParam('PulseParamServo');
                     if ~S.all_frames, y=y(end); end
@@ -489,7 +524,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 end
                 if any(ok), emptyBatches=0; else, emptyBatches=emptyBatches+1; end
                 recovery='';
-                if backEnabled
+                if backEnabled && ~P.response_only
                     tolerance=max(P.recovery_tolerance_abs,P.recovery_tolerance_rel*abs(gss));
                     S=obj.getParam('PulseParamServo');
                     atBound=abs(back-S.lower_bound)<1e-6 || abs(back-S.upper_bound)<1e-6;
@@ -507,9 +542,9 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 if record.acceptedCount>=target, record.status='complete'; break; end
                 back=Q.parameterNext;
                 if ~isempty(recovery)
-                    if record.recoveries>=P.max_recoveries, break; end
+                    if P.response_only || record.recoveries>=P.max_recoveries, break; end
                     record.recoveries=record.recoveries+1; needSteady=true; emptyBatches=0;
-                elseif ~backEnabled
+                elseif ~backEnabled && ~P.response_only
                     needSteady=true;
                 end
             end
@@ -560,7 +595,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 vertical_reference_peak=peak, ...
                 vertical_reference_window=referenceWindow, ...
                 min_baseline_points=P.min_baseline_points,baseline_estimator=P.baseline_estimator, ...
-                baseline_guard=P.baseline_guard,skip_init_shutdown=false);
+                baseline_guard=P.baseline_guard,response_only=P.response_only,skip_init_shutdown=false);
             obj.configureStages(vi,wi,count,back,enabled);
         end
 
@@ -589,7 +624,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
             P=obj.getParam(); S=obj.Servo.getParam();
             batch=obj.atWindow(P.batch_counts,wi,numel(P.horizontal_windows),'batch_counts');
             required=max(S.target_length,batch);
-            obj.Servo.Transient.update_parameter(min_vertical_scale=P.min_vertical_scale);
+            obj.Servo.Transient.update_parameter(min_vertical_scale=P.min_vertical_scale,response_only=false);
             obj.Servo.update_parameter(conductance=gss,VRead=read,field_name='V_back', ...
                 vertical_scale=max(S.vertical_scale,P.min_vertical_scale), ...
                 sample_rate=max(1.5625,P.target_record_length/P.horizontal_windows(wi)), ...
@@ -644,23 +679,26 @@ classdef RetentionAdaptive < TestModes.BaseMode
             seeker=TestModes.PulseParamServo.createFeedback(cfg);
         end
 
-        function gate=collectGate(obj,vi,back)
+        function gate=collectGate(obj,vi,back,gss,read)
             P=obj.getParam(); n=numel(P.horizontal_windows);
             batch=obj.atWindow(P.batch_counts,1,n,'batch_counts'); enabled=batch>1;
             remaining=P.gate_count; total=[]; delta=[]; points=[]; grid=[]; groups={};
             while remaining>0
-                if isempty(groups) || ~enabled
+                if ~P.response_only && (isempty(groups) || ~enabled)
                     [gss,read]=obj.findSteady(1,P.conductance_ref,vi);
                 end
                 count=min(batch,remaining);
                 obj.configureTransient(vi,1,count,gss,read,'gate',back,enabled);
                 obj.Transient.run(); obj.CaptureRun=obj.CaptureRun+1; R=obj.Transient.Results;
-                keep=R.timeVector>=0 & R.timeVector<P.horizontal_windows(1)+ ...
-                    R.waveformTiming.plateau_start-R.waveformTiming.meas_start;
+                keep=true(size(R.timeVector));
+                if ~P.response_only
+                    keep=R.timeVector>=0 & R.timeVector<P.horizontal_windows(1)+ ...
+                        R.waveformTiming.plateau_start-R.waveformTiming.meas_start;
+                end
                 if isempty(grid)
                     grid=R.timeVector(keep); total=zeros(size(grid)); delta=total; points=total;
                 end
-                source=R.timeVector<R.waveformTiming.plateau_end-R.waveformTiming.meas_start;
+                source=P.response_only | R.timeVector<R.waveformTiming.plateau_end-R.waveformTiming.meas_start;
                 [total,delta,points]=obj.accumulate(grid,R.timeVector(source), ...
                     R.currentMatrix(source,:),zeros(1,count),total,delta,points);
                 groups{end+1}=struct(childRun=obj.CaptureRun,requestedScope=R.requestedScope, ...

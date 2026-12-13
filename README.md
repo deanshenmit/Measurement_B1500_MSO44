@@ -97,8 +97,17 @@ The current RetentionAdaptive dashboard shares50 descending blocks per shot
 across FSS, Servo and measurement. A1000-block conditioning budget gives20 FSS/Servo
 repeats (about20.08s of conditioning); measurement counts remain unchanged.
 The parent copies the full pulse template into all three independent instances.
-Gate acquisition verifies steady state once after Servo and reuses it across
-back-enabled FastFrame batches.
+The dashboard records only the response of formal gate and source shots,
+starting at the measurement gate rise. Scope read-back must match the
+requested duration within one sample before any formal pulses; it cannot
+extend the programmed plateau. Gate uses VZero and the first source batch
+size, averaging all 10,000 acquired responses across those batches. Source
+checks finiteness and clipping of the response and reports delta from the
+independently measured steady reference. Gate and the first source window use
+the successful Servo preparation directly. Later back-enabled windows fit
+their own V_back from the carried G_ss and VRead. A bound-unconverged Servo
+can still refresh G_ss and retry. The preparation modes retain their own
+feedback measurements.
 Servo measurement/back pulses and acquisition/transfer add time. FSS uses a
 600-second budget across attempts, checked between instrument operations. The
 shared worker accepts a cooperative stop request for the current experiment.

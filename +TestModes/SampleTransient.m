@@ -36,6 +36,9 @@ classdef SampleTransient < TestModes.BaseMode
       mode 'source'                         'source' or 'gate'.
       .global D, Offset_channel, TIA_gain   channel + amp config.
       PulseTrainDescVBlock: pure block repeats, one base_time, then meas.
+      response_only=false preserves the legacy full record. When true, the
+      acquisition and stored data cover only [meas_start, meas_start+width);
+      the scope must read back coverage within one sample. The pulse width is fixed.
       The same capture includes end-at-base diagnostic when back_enabled.
       End base dwell is automatically >=max(base_time, 2*baseline_guard +
       (min_baseline_points+2)/actual_sample_rate); back pulse width is unchanged.
@@ -143,6 +146,7 @@ classdef SampleTransient < TestModes.BaseMode
                 FastFrame_count = 100, ...
                 all_frames = true, ...
                 min_baseline_points = 8, ...
+                response_only = false, ... % block acquisition around the measurement response only
                 baseline_estimator = 'leading', ...
                 baseline_guard = 50e-6, ...
                 max_record_length = 31.25e6, ...
@@ -357,13 +361,18 @@ classdef SampleTransient < TestModes.BaseMode
             validateattributes(P.min_baseline_points,{'numeric'},{'scalar','integer','positive','finite'});
             validateattributes(P.baseline_guard,{'numeric'},{'scalar','real','finite','nonnegative'});
             endWait=BP.base_time;
-            if BP.back_enabled
+            if BP.back_enabled && ~P.response_only
                 endWait=max(endWait,2*P.baseline_guard+(P.min_baseline_points+2)/rate);
                 obj.PulseGenerator.update_parameter(end_base_time=endWait);
             end
             requestedTiming=obj.PulseGenerator.CachedALWG.Timing;
             desiredStart=requestedTiming.capture_start;
             desiredEnd=requestedTiming.capture_end;
+            if P.response_only
+                desiredStart=requestedTiming.meas_start;
+                desiredEnd=desiredStart+requestedWidth;
+            end
+            requestedStart=desiredStart;
             duration=desiredEnd-desiredStart;
             obj.checkBlockBudget(duration,rate,P.FastFrame_count,P);
             cleanup=onCleanup(@()obj.stopBlockCapture());
@@ -387,11 +396,18 @@ classdef SampleTransient < TestModes.BaseMode
                 obj.Scope.setAcquisitionMode();
             end
             for attempt=1:6
-                H=obj.Scope.setHorizontal(duration/10,rate,0,desiredStart,true);
+                H=obj.Scope.setHorizontal(duration/10,rate,0,desiredStart,~P.response_only);
                 actualStart=desiredStart;
                 if isfield(H,'capture_start'), actualStart=H.capture_start; end
                 actualDuration=H.record_length/H.sample_rate;
                 obj.checkBlockBudget(actualDuration,H.sample_rate,P.FastFrame_count,P);
+                if P.response_only
+                    assert(abs(actualStart-desiredStart)<=1.01/H.sample_rate && ...
+                        abs(actualStart+actualDuration-desiredEnd)<=1.01/H.sample_rate, ...
+                        'SampleTransient:ResponseReadback', ...
+                        'Scope read-back does not match the requested response interval. No pulses emitted.');
+                    break;
+                end
                 tailExtended=false;
                 if BP.back_enabled
                     % Read-back rate, not the requested rate, determines tail dwell.
@@ -415,12 +431,14 @@ classdef SampleTransient < TestModes.BaseMode
                     duration=max(next,desiredEnd-desiredStart+4/H.sample_rate);
                 end
             end
-            assert(actualStart<=requestedTiming.capture_start+1/H.sample_rate && ...
-                actualStart+actualDuration>=desiredEnd, ...
-                'SampleTransient:Readback','Unable to obtain requested scope coverage after rounding.');
-            extra=actualStart+actualDuration-requestedTiming.capture_end;
-            obj.PulseGenerator.update_parameter(meas_t_pulse=requestedWidth+max(0,extra), ...
-                capture_margin=max(10e-6,4/H.sample_rate));
+            if ~P.response_only
+                assert(actualStart<=requestedTiming.capture_start+1/H.sample_rate && ...
+                    actualStart+actualDuration>=desiredEnd, ...
+                    'SampleTransient:Readback','Unable to obtain requested scope coverage after rounding.');
+                extra=actualStart+actualDuration-requestedTiming.capture_end;
+                obj.PulseGenerator.update_parameter(meas_t_pulse=requestedWidth+max(0,extra), ...
+                    capture_margin=max(10e-6,4/H.sample_rate));
+            end
             T=obj.PulseGenerator.CachedALWG.Timing;
             validateattributes(P.rearm_extra_time,{'numeric'},{'scalar','real','finite','nonnegative'});
             try
@@ -472,8 +490,9 @@ classdef SampleTransient < TestModes.BaseMode
                 sample_rate=H.sample_rate,record_length=H.record_length, ...
                 horizontal_delay=actualStart);
             obj.Results.set(requestedScope=struct(meas_t_pulse=requestedWidth, ...
-                sample_rate=rate,record_duration=desiredEnd-requestedTiming.capture_start, ...
-                capture_start=requestedTiming.capture_start,end_base_time=T.end_base_time),actualScope=H, ...
+                sample_rate=rate,record_duration=desiredEnd-requestedStart, ...
+                capture_start=requestedStart,response_only=P.response_only, ...
+                end_base_time=T.end_base_time),actualScope=H, ...
                 waveformTiming=T,effective_window=T.meas_t_pulse, ...
                 voltageCap=P.vertical_scale*5,frameIndices=1:P.FastFrame_count, ...
                 verticalSelection=vertical,triggerSafety=safety);
@@ -527,15 +546,28 @@ classdef SampleTransient < TestModes.BaseMode
                 size(R.voltageMatrix,2)==P.FastFrame_count && numel(t)>1 && ...
                 all(isfinite(t)) && all(diff(t)>0), ...
                 'SampleTransient:Frames','Invalid real-frame array or time axis.');
-            initial=TestModes.SampleTransient.initialSampleIndices(t,T,P.min_baseline_points,P.baseline_estimator);
-            tail=find(t>=T.tail_interval(1)+P.baseline_guard & ...
-                t<=T.tail_interval(2)-P.baseline_guard);
-            if BP.back_enabled
-                assert(numel(tail)>=P.min_baseline_points,'SampleTransient:EndPoints', ...
-                    'Transferred post-back base interval has fewer than %d samples.',P.min_baseline_points);
+            initial=[]; tail=[]; keep=true(size(t));
+            if P.response_only
+                dt=median(diff(t));
+                assert(abs(t(1))<=1.01*dt && abs(t(end)+dt-requestedWidth)<=1.01*dt, ...
+                    'SampleTransient:ResponseCoverage','Transferred data do not cover the requested response.');
+                % Snap arithmetic round-off at both edges before cropping.
+                edgeTolerance=8*eps(max(T.meas_start,requestedWidth));
+                t(abs(t)<=edgeTolerance)=0;
+                t(abs(t-requestedWidth)<=edgeTolerance)=requestedWidth;
+                keep=t>=0 & t<requestedWidth;
+                assert(nnz(keep)>=2,'SampleTransient:ResponseCoverage','Response has fewer than two samples.');
+            else
+                initial=TestModes.SampleTransient.initialSampleIndices(t,T,P.min_baseline_points,P.baseline_estimator);
+                tail=find(t>=T.tail_interval(1)+P.baseline_guard & ...
+                    t<=T.tail_interval(2)-P.baseline_guard);
+                if BP.back_enabled
+                    assert(numel(tail)>=P.min_baseline_points,'SampleTransient:EndPoints', ...
+                        'Transferred post-back base interval has fewer than %d samples.',P.min_baseline_points);
+                end
+                assert(max(t)>=T.capture_end-T.meas_start-2/H.sample_rate, ...
+                    'SampleTransient:Coverage','Transferred waveform lacks response/end coverage.');
             end
-            assert(max(t)>=T.capture_end-T.meas_start-2/H.sample_rate, ...
-                'SampleTransient:Coverage','Transferred waveform lacks response/end coverage.');
             offset=0; if strcmpi(P.mode,'source'), offset=P.IOffset; end
             assert(numel(t)<=P.max_record_length && numel(t)*P.FastFrame_count<=P.max_total_points && ...
                 R.timeVector(end)<=T.sequence_time+1/H.sample_rate, ...
@@ -548,9 +580,9 @@ classdef SampleTransient < TestModes.BaseMode
             actual.time_start=R.timeVector(1); actual.time_end=R.timeVector(end);
             actual.vertical_scale=P.vertical_scale;
             alignment=struct(reference='meas_rise',triggerToMeas=T.meas_start, ...
-                requestedCaptureStart=requestedTiming.capture_start, ...
+                requestedCaptureStart=requestedStart, ...
                 negotiatedCaptureStart=actualStart,actualCaptureStart=R.timeVector(1), ...
-                captureStartOffset=t(1),horizontalStartError=R.timeVector(1)-requestedTiming.capture_start);
+                captureStartOffset=t(1),horizontalStartError=R.timeVector(1)-requestedStart);
             actual.capture_start_offset=t(1);
             safety.actualRecordDuration=actual.record_duration;
             safety.actualRecordEnd=R.timeVector(1)+actual.record_duration;
@@ -564,7 +596,8 @@ classdef SampleTransient < TestModes.BaseMode
             end
             if isfield(R,'waveformPreamble'), actual.waveformPreamble=R.waveformPreamble; end
             if isfield(R,'waveformTransfer'), actual.waveformTransfer=R.waveformTransfer; end
-            obj.Results.set(timeVector=t,currentMatrix=R.voltageMatrix/G.TIA_gain-offset, ...
+            actual.retained_record_length=nnz(keep);
+            obj.Results.set(timeVector=t(keep),currentMatrix=R.voltageMatrix(keep,:)/G.TIA_gain-offset, ...
                 currentIncr=R.yIncr/G.TIA_gain,actualScope=actual, ...
                 baselinePointCount=numel(initial),baselineSampleIndices=initial, ...
                 baselineEstimator=P.baseline_estimator, ...

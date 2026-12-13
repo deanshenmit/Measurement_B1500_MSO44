@@ -58,7 +58,8 @@ GATE EXPOSURE POLICY (reviewed 2026-12-03)
   |Vgate|<=2.5V; total time at |Vgate|>=0.5V <=200us in any sliding 1ms.
   GateCheck uses +/-0.2V (its leakage estimate is now a low-field check).
   Conditioning pulse spacing and preset widths below preserve this budget.
-  Requested retention windows/counts still come from RetentionAdaptive.
+  Formal gate/source records are response-only; requested windows and target
+  counts come from RetentionAdaptive. FSS and Servo are separate preparation.
 %}
 
 clear; clc; close all;
@@ -111,10 +112,10 @@ globalCfg.cooldownTime = 1; % Seconds
 
 testOverrides = struct();
 testOverrides.global.gateSafetyEnabled = true;
-% Keep all target counts. The actual MSO44 reported a limit of 40 FastFrames
-% at 125000 points per record in the shortest-window timebase.
+% Gate and the first source window share this batch size. Keep the existing
+% batch limit until capacity and trigger acceptance are verified with response-only capture.
 testOverrides.RetentionAdaptive.self = struct( ...
-    batch_counts=[40 10 1],max_batches=[750 30 30],baseline_estimator='time_bins', ...
+    batch_counts=[40 10 1],max_batches=[750 30 30],response_only=true, ...
     steady_min_length=30,steady_attempts=1,steady_max_seconds=600, ...
     block_counts=50,conditioning_block_budget=1000, ...
     check_minimum_time_budget=true,max_window_seconds=[20000 20000 86400]);
@@ -127,8 +128,8 @@ testOverrides.RetentionAdaptive.FindSteadyState.self = struct( ...
 % budget/block_counts =1000/50=20 (~20.08s conditioning before IO) per window.
 % Real measurement batch counts are [40 10 1]. The steady-state stage
 % stops on its wall-time or iteration budget if convergence is unverified.
-% Use real pre-meas baseline time bins when sufficiently sampled; keep original
-% quality tolerances and raw waveforms.50mV/div avoids observed20mV/div clipping.
+% Formal measurements use only the response. Dedicated FSS/Servo still use
+% their own feedback signals. 50mV/div avoids observed20mV/div clipping.
 testOverrides.RetentionAdaptive.SampleTransient.self = struct(vertical_scale=.05);
 testOverrides.RetentionAdaptive.PulseParamServo.self = struct(vertical_scale=.05,FastFrame_count=20);
 testOverrides.RetentionAdaptive.GateCheck.self = struct( ...

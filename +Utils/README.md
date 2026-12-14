@@ -78,6 +78,10 @@ logger consolidates these in numeric order and includes them in oversized
 output and cleanup.
 On measurement failure, ExpScript logs the error identifier and message after
 instrument cleanup and before consolidating the partial MAT.
+The Windows retention dashboard stages final consolidation on the workstation's
+local disk. The numbered MAT file on the project share remains intact during
+consolidation. After publishing the finished MAT, the logger retains the raw
+fragment file as `MeasurementData.fragments.mat` in the same run directory.
 ExpScript uses VISA LAN for the MSO44 when `globalCfg.scopeTransport` is set
 to `'visa-lan'`. The default applies when that field is absent.
 

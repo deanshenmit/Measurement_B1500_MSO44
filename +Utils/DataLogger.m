@@ -58,6 +58,9 @@ classdef DataLogger < handle
       PlottingEnabled  if false, preparePlot returns []
       SavePlotEnabled  if false, savePlot is a no-op
       SaveJsonEnabled  if true, finalize() also exports MeasurementData.json
+      globalCfg.finalizeOnLocalDisk=true stages experiment consolidation on
+      Windows local disk, then publishes back to the run folder and preserves
+      the originally flushed file as MeasurementData.fragments.mat.
 
     PUBLIC API
       sync()                    - Flush everything except in-flight run.
@@ -297,9 +300,13 @@ classdef DataLogger < handle
 
             % 3. Consolidate numbered fragments into minimal Final* outputs
             if obj.SaveDataEnabled && obj.Mode == "experiment"
-                obj.consolidate('Params');
-                oversizedResults = obj.consolidate('Results');
-                obj.cleanupMatFile(oversizedResults);
+                if ispc && isfield(obj.GlobalCfg,'finalizeOnLocalDisk') && obj.GlobalCfg.finalizeOnLocalDisk
+                    obj.consolidateOnLocalDisk();
+                else
+                    obj.consolidate('Params');
+                    oversizedResults = obj.consolidate('Results');
+                    obj.cleanupMatFile(oversizedResults);
+                end
             end
 
             if obj.SaveDataEnabled && obj.SaveJsonEnabled
@@ -320,6 +327,48 @@ classdef DataLogger < handle
             end
 
             obj.IsFinalized = true; % Mark as finished
+        end
+
+        function consolidateOnLocalDisk(obj)
+            % Keep raw flushed fragments on the share until the rebuilt file is ready.
+            target=obj.MatFilePath;
+            backup=fullfile(obj.FolderPath,'MeasurementData.fragments.mat');
+            assert(~isfile(backup),'DataLogger:ArchiveExists','Fragment backup already exists.');
+            scratch=tempname;
+            assert(~startsWith(scratch,'\'),'DataLogger:Scratch','MATLAB temp directory must be on the workstation.');
+            [created,message]=mkdir(scratch);
+            assert(created,'DataLogger:Scratch','Cannot create local consolidation directory: %s',message);
+            restore=onCleanup(@()obj.restoreConsolidationPath(target,scratch));
+            candidate=fullfile(scratch,'MeasurementData.mat');
+            obj.MatFileObj=[];
+            fprintf('Copying flushed MAT file to Windows local scratch for consolidation...\n');
+            [copied,message]=copyfile(target,candidate);
+            assert(copied,'DataLogger:Scratch','Cannot stage measurement file: %s',message);
+            obj.MatFilePath=candidate;
+            obj.MatFileObj=matfile(candidate,'Writable',true);
+            obj.consolidate('Params');
+            oversized=obj.consolidate('Results');
+            obj.cleanupMatFile(oversized);
+            obj.MatFileObj=[];
+            stage=tempname(obj.FolderPath);
+            cleanupStage=onCleanup(@()Utils.DataLogger.removeStagedFiles(stage));
+            fprintf('Publishing consolidated MAT file and retaining the original fragment backup...\n');
+            [copied,message]=copyfile(candidate,stage);
+            assert(copied,'DataLogger:Publish','Cannot stage consolidated MAT on the share: %s',message);
+            if ~isempty(oversized)
+                [copied,message]=copyfile(fullfile(scratch,'OversizedData.mat'),[stage '.oversized']);
+                assert(copied,'DataLogger:Publish','Cannot stage oversized data: %s',message);
+                System.IO.File.Move([stage '.oversized'],fullfile(obj.FolderPath,'OversizedData.mat'));
+            end
+            System.IO.File.Replace(stage,target,backup);
+            fprintf('Published consolidated MAT and retained MeasurementData.fragments.mat.\n');
+        end
+
+        function restoreConsolidationPath(obj,target,scratch)
+            obj.MatFileObj=[];
+            obj.MatFilePath=target;
+            obj.MatFileObj=matfile(target,'Writable',true);
+            if isfolder(scratch), rmdir(scratch,'s'); end
         end
 
         function oversizedPaths = consolidate(obj, typeName)
@@ -450,7 +499,7 @@ classdef DataLogger < handle
             % Handle oversized Results paths: prune original Results_NNN fragments
             % to only contain oversized node data, rename to OversizedResults_NNN
             if ~isempty(oversizedResults)
-                oversizePath = fullfile(obj.FolderPath, 'OversizedData.mat');
+                oversizePath = fullfile(fileparts(filePath), 'OversizedData.mat');
                 oversizeFile = matfile(oversizePath, 'Writable', true);
                 for k = 1:length(resultFrags)
                     frag = obj.MatFileObj.(resultFrags{k});
@@ -761,6 +810,11 @@ classdef DataLogger < handle
     end
 
     methods (Static)
+
+        function removeStagedFiles(stage)
+            if isfile(stage), delete(stage); end
+            if isfile([stage '.oversized']), delete([stage '.oversized']); end
+        end
         % =====================================================================
         % Standalone helper functions (outside the class, or as static/private)
         % =====================================================================

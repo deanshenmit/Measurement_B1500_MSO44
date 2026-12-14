@@ -98,6 +98,7 @@ globalCfg.enableData  = true;
 globalCfg.enablePlot  = true; 
 globalCfg.enablePlotSave  = true; 
 globalCfg.enableJson  = false; 
+globalCfg.finalizeOnLocalDisk = true;
 globalCfg.repeatCount  = 1; 
 globalCfg.cooldownTime = 1; % Seconds
 

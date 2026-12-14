@@ -38,7 +38,8 @@ programmed measurement plateau fixed. Gate uses VZero and averages all 10,000
 frames with the first source window's batch size, without gate pre/post-baseline
 selection or between-batch FSS. Formal source selects finite, unclipped
 responses and subtracts the mean of the same frame's measured pre-rise samples.
-Those samples are saved separately from the response waveform. A 400 s record
+Gate and source use matching windows and separately save the pre-rise data.
+The dashboard requests up to 128 pre-rise samples within half the base interval. A 400 s record
 at 12.5 Sa/s uses one pre-rise sample inside the physical base interval.
 The V_back remains the fitted result. Gate and the first source window share the same
 successful preparation. Later back-enabled windows reuse G_ss and VRead

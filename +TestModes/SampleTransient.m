@@ -37,9 +37,10 @@ classdef SampleTransient < TestModes.BaseMode
       .global D, Offset_channel, TIA_gain   channel + amp config.
       PulseTrainDescVBlock: pure block repeats, one base_time, then meas.
       response_only=false preserves the legacy full record. When true, the
-      stored response covers only [meas_start, meas_start+width). In source
-      mode the same record also samples immediately before meas_start, and
-      saves those samples separately. The measurement pulse width is fixed.
+      stored response covers only [meas_start, meas_start+width). Gate and
+      source also save immediate pre-rise samples separately. The acquisition
+      uses half of base_time at most; response_prerise_points caps the count.
+      The measurement pulse width is fixed.
       fixed_meas_width=false allows legacy diagnostic-window rounding to extend
       the plateau. Set it for a separate back-enabled Servo that must fit the
       same physical measurement pulse as response-only acquisition.
@@ -152,6 +153,7 @@ classdef SampleTransient < TestModes.BaseMode
                 all_frames = true, ...
                 min_baseline_points = 8, ...
                 response_only = false, ... % block acquisition around the measurement response only
+                response_prerise_points = 8, ... % measured pre-rise sample count when time permits
                 fixed_meas_width = false, ... % keep plateau fixed when acquiring back diagnostics
                 baseline_estimator = 'leading', ...
                 baseline_guard = 50e-6, ...
@@ -375,16 +377,13 @@ classdef SampleTransient < TestModes.BaseMode
             requestedTiming=obj.PulseGenerator.CachedALWG.Timing;
             desiredStart=requestedTiming.capture_start;
             desiredEnd=requestedTiming.capture_end;
-            sourcePrerise=P.response_only && strcmpi(P.mode,'source');
             requiredPrerise=0;
             if P.response_only
-                desiredStart=requestedTiming.meas_start;
                 desiredEnd=requestedTiming.meas_start+requestedWidth;
-                if sourcePrerise
-                    lead=min(BP.base_time/2,(P.min_baseline_points+1)/rate);
-                    desiredStart=desiredStart-lead;
-                    requiredPrerise=max(1,min(P.min_baseline_points,floor(lead*rate+1e-9)));
-                end
+                validateattributes(P.response_prerise_points,{'numeric'},{'scalar','integer','positive'});
+                lead=min(BP.base_time/2,(P.response_prerise_points+1)/rate);
+                desiredStart=requestedTiming.meas_start-lead;
+                requiredPrerise=max(1,min(P.response_prerise_points,ceil(lead*rate-1e-9)-1));
             end
             requestedStart=desiredStart;
             duration=desiredEnd-desiredStart;
@@ -420,7 +419,7 @@ classdef SampleTransient < TestModes.BaseMode
                         abs(actualStart+actualDuration-desiredEnd)<=1.01/H.sample_rate, ...
                         'SampleTransient:ResponseReadback', ...
                         'Scope read-back does not match the requested response interval. No pulses emitted.');
-                    assert(~sourcePrerise || actualStart+(requiredPrerise-1)/H.sample_rate < ...
+                    assert(actualStart+(requiredPrerise-1)/H.sample_rate < ...
                         requestedTiming.meas_start,'SampleTransient:PreriseReadback', ...
                         'Scope cannot provide the requested pre-rise samples. No pulses emitted.');
                     break;
@@ -589,11 +588,9 @@ classdef SampleTransient < TestModes.BaseMode
                 t(abs(t-requestedWidth)<=edgeTolerance)=requestedWidth;
                 keep=t>=0 & t<requestedWidth;
                 assert(nnz(keep)>=2,'SampleTransient:ResponseCoverage','Response has fewer than two samples.');
-                if sourcePrerise
-                    prerise=find(t<0 & t>=T.baseline_interval(1),requiredPrerise,'last');
-                    assert(numel(prerise)==requiredPrerise,'SampleTransient:PreriseCoverage', ...
-                        'Transferred source record lacks same-frame pre-rise samples.');
-                end
+                prerise=find(t<0 & t>=T.baseline_interval(1),requiredPrerise,'last');
+                assert(numel(prerise)==requiredPrerise,'SampleTransient:PreriseCoverage', ...
+                    'Transferred response record lacks same-frame pre-rise samples.');
             else
                 initial=TestModes.SampleTransient.initialSampleIndices(t,T,P.min_baseline_points,P.baseline_estimator);
                 tail=find(t>=T.tail_interval(1)+P.baseline_guard & ...
@@ -639,7 +636,7 @@ classdef SampleTransient < TestModes.BaseMode
                 baselinePointCount=numel(initial),baselineSampleIndices=initial, ...
                 baselineEstimator=P.baseline_estimator, ...
                 endSampleIndices=tail,timeAlignment=alignment,triggerSafety=safety);
-            if sourcePrerise
+            if P.response_only
                 obj.Results.set(preRiseTimeVector=t(prerise), ...
                     preRiseCurrentMatrix=R.voltageMatrix(prerise,:)/G.TIA_gain-offset);
             end

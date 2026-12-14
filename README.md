@@ -102,8 +102,10 @@ starting at the measurement gate rise. Scope read-back must match the
 requested duration within one sample before any formal pulses; it cannot
 extend the programmed plateau. Gate uses VZero and the first source batch
 size, averaging all 10,000 acquired responses across those batches. Source
-stores a short same-frame pre-rise sample set separately and subtracts its
-mean from the response before averaging. Gate and the first source window use
+and gate share the same pre-rise and response windows. Both save the baseline
+samples separately. Source subtracts their mean before frame averaging. The
+dashboard uses up to 128 pre-rise samples, capped at half the base interval.
+Gate and the first source window use
 the successful Servo preparation directly. Later back-enabled windows fit
 their own V_back from the carried G_ss and VRead. A bound-unconverged Servo
 can still refresh G_ss and retry. The preparation modes retain their own

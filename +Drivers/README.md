@@ -197,6 +197,9 @@ behavior; this explicit setup belongs to block SampleTransient only.
 
 The method re-applies `HORizontal:FASTframe:COUNt` AFTER timebase changes and
 checks real `STATE?`, `COUNt?` and `MAXFRames?` rather than trusting the cache.
+A timebase change can silently turn FastFrame off. If the requested repeating
+setup was previously enabled, the driver restores it once while stopped and
+verifies the same timebase before checking frame capacity and arming.
 The vendor manual (printed2-644) explicitly allows silently constraining COUNt
 when record length limits capacity. A mismatch fails before pulses, with
 requested/configured/maximum counts. `LastAcquisitionSetup` and child

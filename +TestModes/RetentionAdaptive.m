@@ -12,7 +12,8 @@ classdef RetentionAdaptive < TestModes.BaseMode
       preparations use their own diagnostics. Gate and first source reuse
       G_ss, VRead and V_back from successful preparation. Later back-enabled
       windows fit their V_back using the carried G_ss and VRead. Formal source
-      judges response frames by finite/unclipped data. Source delta is relative to the fitted DC cancellation G_ss*VRead.
+      judges response frames by finite/unclipped data. Source delta subtracts
+      each frame's own current immediately before the programmed gate rise.
       With response_only=true, repeated later windows leave at least one
       complete record after capture to rearm, in addition to normal slack.
       Each shot is ONLY block_counts(w) identical descending blocks -> one
@@ -196,21 +197,24 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 all_frames=true,error_threshold=5e-3,max_steps=20,target_length=30);
         end
 
-        function [accepted,Q]=selectFrames(time,current,Gref,Vread,P,cap,yIncr,offset,T)
+        function [accepted,Q]=selectFrames(time,current,Gref,Vread,P,cap,yIncr,offset,T,preRise)
             t=time(:); n=size(current,2);
             if isfield(P,'response_only') && P.response_only
-                clipped=any(abs((current+offset)*P.TIA_gain)>=cap-2*abs(yIncr),1);
-                finite=all(isfinite(current),1);
+                assert(nargin>=10 && ~isempty(preRise) && size(preRise,2)==n, ...
+                    'RetentionAdaptive:Prerise','A measured baseline is required for each source frame.');
+                clipped=any(abs((current+offset)*P.TIA_gain)>=cap-2*abs(yIncr),1) | ...
+                    any(abs((preRise+offset)*P.TIA_gain)>=cap-2*abs(yIncr),1);
+                finite=all(isfinite(current),1) & all(isfinite(preRise),1);
                 accepted=finite & ~clipped;
                 reason=repmat({''},1,n);
                 reason(clipped)={'clipped'};
                 reason(~finite)={'nonfinite'};
                 unknown=nan(1,n);
                 Q=struct(G_pre=unknown,baselineStd=unknown,baselineDrift=unknown, ...
-                    baselineCurrent=repmat(Gref*Vread,1,n),accepted=accepted,reason={reason}, ...
+                    baselineCurrent=mean(preRise,1),accepted=accepted,reason={reason}, ...
                     tolerance=NaN,G_end=unknown,endStd=unknown,endDrift=unknown,endValid=false(1,n), ...
                     baselineSampleIndices=[],baselineSampleTimes=[],baselineBeforeMeasCount=0, ...
-                    baselineStatistics=struct(method='steady_reference'),endStatistics=struct(), ...
+                    baselineStatistics=struct(method='same_frame_prerise',rawPointCount=size(preRise,1)),endStatistics=struct(), ...
                     endSampleCount=0,endSampleTimes=[]);
                 return
             end
@@ -476,8 +480,14 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 obj.Transient.run(); obj.CaptureRun=obj.CaptureRun+1;
                 R=obj.Transient.Results; PP=obj.Transient.getParam(); T=R.waveformTiming;
                 q=P.toStruct(); q.TIA_gain=G.TIA_gain;
+                preRise=[];
+                if P.response_only, preRise=R.preRiseCurrentMatrix; end
                 [ok,Q]=obj.selectFrames(R.timeVector,R.currentMatrix,gss,PP.VRead,q, ...
-                    R.voltageCap,R.currentIncr*G.TIA_gain,PP.IOffset,T);
+                    R.voltageCap,R.currentIncr*G.TIA_gain,PP.IOffset,T,preRise);
+                if P.response_only
+                    Q.baselineBeforeMeasCount=numel(R.preRiseTimeVector);
+                    Q.baselineSampleTimes=R.preRiseTimeVector;
+                end
                 if isempty(total)
                     keep=true(size(R.timeVector));
                     if ~P.response_only
@@ -502,7 +512,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 Q.timeAlignment=R.timeAlignment; Q.triggerSafety=R.triggerSafety;
                 Q.endBaseTime=T.end_base_time;
                 % currentMatrix has the SMU offset removed; reconstruct scope volts.
-                volts=(R.currentMatrix+PP.IOffset)*G.TIA_gain;
+                volts=([preRise; R.currentMatrix]+PP.IOffset)*G.TIA_gain;
                 finiteVolts=volts(isfinite(volts));
                 Q.scopeVoltageMin=NaN; Q.scopeVoltageMax=NaN;
                 if ~isempty(finiteVolts)
@@ -851,7 +861,7 @@ classdef RetentionAdaptive < TestModes.BaseMode
             if hasGate, yyaxis(ax,'left'); end
             set(ax,'XScale','log','XMinorGrid','off','YMinorGrid','off');
             if isfinite(displayMin) && displayMax>displayMin, xlim(ax,[displayMin displayMax]); end
-            xlabel(ax,'Time from measurement gate rise (s)','Interpreter','none');
+            xlabel(ax,'Time from programmed gate rise (s)','Interpreter','none');
             if isfield(R,'conductanceRef')
                 title(ax,sprintf('Retention | initial reference %.4g mS',R.conductanceRef*1e3),'Interpreter','none');
             else

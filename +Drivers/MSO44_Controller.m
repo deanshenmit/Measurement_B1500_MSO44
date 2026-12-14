@@ -606,6 +606,20 @@ classdef MSO44_Controller < handle
             mode=obj.query('TRIGger:A:HOLDoff:BY?');
             holdoff=obj.query('TRIGger:A:HOLDoff:TIMe?',true);
             fastFrame=obj.query('HORizontal:FASTframe:STATE?',true)~=0;
+            restoredFastFrame=false;
+            if expectedFrames>1 && ~fastFrame && obj.AcqState.IsFastFrame
+                % A large timebase change can silently clear FastFrame.
+                % Restore only while stopped and reject a changed timebase.
+                assert(obj.query('ACQuire:STATE?',true)==0,'MSO44:FrameConfiguration', ...
+                    'FastFrame restoration requires stopped acquisition.');
+                timebase=obj.blockTimebaseSignature();
+                obj.setAcquisitionMode('HIRes','SEQuence');
+                obj.configFastFrame(true,expectedFrames,false);
+                fastFrame=obj.query('HORizontal:FASTframe:STATE?',true)~=0;
+                assert(isequal(timebase,obj.blockTimebaseSignature()),'MSO44:FrameConfiguration', ...
+                    'Restoring FastFrame changed the negotiated timebase. No pulses emitted.');
+                restoredFastFrame=fastFrame;
+            end
             configured=1; maximum=1;
             if fastFrame
                 % Timebase changes may constrain COUNt; restore/read it AFTER them.
@@ -614,7 +628,7 @@ classdef MSO44_Controller < handle
                 maximum=obj.query('HORizontal:FASTframe:MAXFRames?',true);
             end
             info=struct(expectedFrames=expectedFrames,configuredFrames=configured, ...
-                maximumFrames=maximum,fastFrame=fastFrame, ...
+                maximumFrames=maximum,fastFrame=fastFrame,restoredFastFrame=restoredFastFrame, ...
                 previousHoldoffMode=previousMode,previousHoldoffTime=previousTime, ...
                 holdoffMode=mode,holdoffTime=holdoff, ...
                 triggerSource=obj.query('TRIGger:A:EDGE:SOUrce?'), ...
@@ -638,6 +652,13 @@ classdef MSO44_Controller < handle
                 expectedFrames,fastFrame,configured,maximum);
             obj.AcqState.IsFastFrame=fastFrame;
             obj.AcqState.NumFrames=configured;
+        end
+
+        function signature=blockTimebaseSignature(obj)
+            signature=[obj.query('HORizontal:SCAle?',true), ...
+                obj.query('HORizontal:SAMPLERate?',true), ...
+                obj.query('HORizontal:RECOrdlength?',true), ...
+                obj.query('HORizontal:POSition?',true),obj.query('HORizontal:DELay:TIMe?',true)];
         end
     end
 

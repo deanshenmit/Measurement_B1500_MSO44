@@ -37,8 +37,10 @@ rise, validates timebase read-back and transferred time coverage, and keeps the
 programmed measurement plateau fixed. Gate uses VZero and averages all 10,000
 frames with the first source window's batch size, without gate pre/post-baseline
 selection or between-batch FSS. Formal source selects finite, unclipped
-responses, uses the steady reference for current change, and holds the V_back
-from the dedicated Servo. Gate and the first source window share the same
+responses and subtracts the mean of the same frame's measured pre-rise samples.
+Those samples are saved separately from the response waveform. A 400 s record
+at 12.5 Sa/s uses one pre-rise sample inside the physical base interval.
+The V_back remains the fitted result. Gate and the first source window share the same
 successful preparation. Later back-enabled windows reuse G_ss and VRead
 while fitting V_back for their width. Only a bound-unconverged Servo asks FSS
 to refresh G_ss within a preparation. The two modes capture their own feedback.

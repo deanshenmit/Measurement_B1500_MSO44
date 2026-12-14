@@ -102,8 +102,8 @@ starting at the measurement gate rise. Scope read-back must match the
 requested duration within one sample before any formal pulses; it cannot
 extend the programmed plateau. Gate uses VZero and the first source batch
 size, averaging all 10,000 acquired responses across those batches. Source
-checks finiteness and clipping of the response and reports delta from the
-independently measured steady reference. Gate and the first source window use
+stores a short same-frame pre-rise sample set separately and subtracts its
+mean from the response before averaging. Gate and the first source window use
 the successful Servo preparation directly. Later back-enabled windows fit
 their own V_back from the carried G_ss and VRead. A bound-unconverged Servo
 can still refresh G_ss and retry. The preparation modes retain their own

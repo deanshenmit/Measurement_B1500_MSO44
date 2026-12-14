@@ -37,8 +37,9 @@ classdef SampleTransient < TestModes.BaseMode
       .global D, Offset_channel, TIA_gain   channel + amp config.
       PulseTrainDescVBlock: pure block repeats, one base_time, then meas.
       response_only=false preserves the legacy full record. When true, the
-      acquisition and stored data cover only [meas_start, meas_start+width);
-      the scope must read back coverage within one sample. The pulse width is fixed.
+      stored response covers only [meas_start, meas_start+width). In source
+      mode the same record also samples immediately before meas_start, and
+      saves those samples separately. The measurement pulse width is fixed.
       fixed_meas_width=false allows legacy diagnostic-window rounding to extend
       the plateau. Set it for a separate back-enabled Servo that must fit the
       same physical measurement pulse as response-only acquisition.
@@ -374,9 +375,16 @@ classdef SampleTransient < TestModes.BaseMode
             requestedTiming=obj.PulseGenerator.CachedALWG.Timing;
             desiredStart=requestedTiming.capture_start;
             desiredEnd=requestedTiming.capture_end;
+            sourcePrerise=P.response_only && strcmpi(P.mode,'source');
+            requiredPrerise=0;
             if P.response_only
                 desiredStart=requestedTiming.meas_start;
-                desiredEnd=desiredStart+requestedWidth;
+                desiredEnd=requestedTiming.meas_start+requestedWidth;
+                if sourcePrerise
+                    lead=min(BP.base_time/2,(P.min_baseline_points+1)/rate);
+                    desiredStart=desiredStart-lead;
+                    requiredPrerise=max(1,min(P.min_baseline_points,floor(lead*rate+1e-9)));
+                end
             end
             requestedStart=desiredStart;
             duration=desiredEnd-desiredStart;
@@ -412,6 +420,9 @@ classdef SampleTransient < TestModes.BaseMode
                         abs(actualStart+actualDuration-desiredEnd)<=1.01/H.sample_rate, ...
                         'SampleTransient:ResponseReadback', ...
                         'Scope read-back does not match the requested response interval. No pulses emitted.');
+                    assert(~sourcePrerise || actualStart+(requiredPrerise-1)/H.sample_rate < ...
+                        requestedTiming.meas_start,'SampleTransient:PreriseReadback', ...
+                        'Scope cannot provide the requested pre-rise samples. No pulses emitted.');
                     break;
                 end
                 tailExtended=false;
@@ -498,7 +509,12 @@ classdef SampleTransient < TestModes.BaseMode
                 roundedMinimum=TestModes.SampleTransient.roundVerticalScale(minimumScale), ...
                 commandedScale=scaleCommand,actualScale=P.vertical_scale,usableHalfDivisions=2);
             if hasReference, vertical.strategy='previous_window_extrema'; end
-            assert(actualStart+actualDuration<=T.sequence_time && actualStart>0, ...
+            capturedUntil=actualStart+actualDuration;
+            if P.response_only && P.FastFrame_count==1
+                % The acquisition interval includes one interval past its last sample.
+                capturedUntil=capturedUntil-1/H.sample_rate;
+            end
+            assert(capturedUntil<=T.sequence_time && actualStart>0, ...
                 'SampleTransient:Readback','Scope record crosses the hardware shot boundary.');
             P.set(horizontal_scale=H.scale,horizontal_window=actualDuration, ...
                 sample_rate=H.sample_rate,record_length=H.record_length, ...
@@ -506,6 +522,7 @@ classdef SampleTransient < TestModes.BaseMode
             obj.Results.set(requestedScope=struct(meas_t_pulse=requestedWidth, ...
                 sample_rate=rate,record_duration=desiredEnd-requestedStart, ...
                 capture_start=requestedStart,response_only=P.response_only, ...
+                pre_rise_points=requiredPrerise, ...
                 end_base_time=T.end_base_time),actualScope=H, ...
                 waveformTiming=T,effective_window=T.meas_t_pulse, ...
                 voltageCap=P.vertical_scale*5,frameIndices=1:P.FastFrame_count, ...
@@ -560,10 +577,11 @@ classdef SampleTransient < TestModes.BaseMode
                 size(R.voltageMatrix,2)==P.FastFrame_count && numel(t)>1 && ...
                 all(isfinite(t)) && all(diff(t)>0), ...
                 'SampleTransient:Frames','Invalid real-frame array or time axis.');
-            initial=[]; tail=[]; keep=true(size(t));
+            initial=[]; tail=[]; prerise=[]; keep=true(size(t));
             if P.response_only
                 dt=median(diff(t));
-                assert(abs(t(1))<=1.01*dt && abs(t(end)+dt-requestedWidth)<=1.01*dt, ...
+                assert(abs(R.timeVector(1)-requestedStart)<=1.01*dt && ...
+                    abs(t(end)+dt-requestedWidth)<=1.01*dt, ...
                     'SampleTransient:ResponseCoverage','Transferred data do not cover the requested response.');
                 % Snap arithmetic round-off at both edges before cropping.
                 edgeTolerance=8*eps(max(T.meas_start,requestedWidth));
@@ -571,6 +589,11 @@ classdef SampleTransient < TestModes.BaseMode
                 t(abs(t-requestedWidth)<=edgeTolerance)=requestedWidth;
                 keep=t>=0 & t<requestedWidth;
                 assert(nnz(keep)>=2,'SampleTransient:ResponseCoverage','Response has fewer than two samples.');
+                if sourcePrerise
+                    prerise=find(t<0 & t>=T.baseline_interval(1),requiredPrerise,'last');
+                    assert(numel(prerise)==requiredPrerise,'SampleTransient:PreriseCoverage', ...
+                        'Transferred source record lacks same-frame pre-rise samples.');
+                end
             else
                 initial=TestModes.SampleTransient.initialSampleIndices(t,T,P.min_baseline_points,P.baseline_estimator);
                 tail=find(t>=T.tail_interval(1)+P.baseline_guard & ...
@@ -593,7 +616,7 @@ classdef SampleTransient < TestModes.BaseMode
             actual.capture_start=R.timeVector(1);
             actual.time_start=R.timeVector(1); actual.time_end=R.timeVector(end);
             actual.vertical_scale=P.vertical_scale;
-            alignment=struct(reference='meas_rise',triggerToMeas=T.meas_start, ...
+            alignment=struct(reference='programmed_meas_rise',triggerToMeas=T.meas_start, ...
                 requestedCaptureStart=requestedStart, ...
                 negotiatedCaptureStart=actualStart,actualCaptureStart=R.timeVector(1), ...
                 captureStartOffset=t(1),horizontalStartError=R.timeVector(1)-requestedStart);
@@ -616,6 +639,10 @@ classdef SampleTransient < TestModes.BaseMode
                 baselinePointCount=numel(initial),baselineSampleIndices=initial, ...
                 baselineEstimator=P.baseline_estimator, ...
                 endSampleIndices=tail,timeAlignment=alignment,triggerSafety=safety);
+            if sourcePrerise
+                obj.Results.set(preRiseTimeVector=t(prerise), ...
+                    preRiseCurrentMatrix=R.voltageMatrix(prerise,:)/G.TIA_gain-offset);
+            end
             obj.updateMonitor(); obj.saveMonitor();
         end
 

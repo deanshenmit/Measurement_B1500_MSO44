@@ -73,7 +73,7 @@ globalCfg.mode = 'experiment';
 
 globalCfg.Wafer = 'WO3ECRAM_06182025';  % Wafer Identifier
 globalCfg.Chip = 'C7';                  % Sample Identifier
-globalCfg.Dut  = 'Wc50Lg10S2T1';       % Device Identifier
+globalCfg.Dut  = 'Wc100Lg10S5T1';       % Device Identifier
 % globalCfg.Wafer = 'Test';  % Wafer Identifier
 % globalCfg.Chip = '';                  % Sample Identifier
 % globalCfg.Dut  = 'test';       % Device Identifier

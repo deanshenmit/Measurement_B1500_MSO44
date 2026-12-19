@@ -316,12 +316,13 @@ Later source windows use the previous window's actual single-frame extremes,
 including rejected frames, rather than the averaged trace. Reconstruct scope
 voltage as `(currentMatrix + IOffset)*TIA_gain`; offset-restored device current
 alone is not the voltage seen by the scope. Take
-`peak=max(abs(minVoltage),abs(maxVoltage))`. For unequal previous batch widths,
-choose the largest `peak/effective_window`, so no batch's evidence is diluted.
+`peak=max(abs(minVoltage),abs(maxVoltage))`. Response-only acquisition takes
+the largest observed peak across the previous window's batches. Full
+diagnostic records select the largest `peak/effective_window` and extrapolate
+to the next effective width.
 
 ```
-predicted_peak = previous_peak * new_effective_window / previous_effective_window
-minimum_scale = max(min_vertical_scale, predicted_peak/2) % V/div
+minimum_scale = max(min_vertical_scale, previous_peak/2) % response-only V/div
 command_scale = max(0.001, ceil(minimum_scale/0.001)*0.001) % round UP
 ```
 
@@ -333,9 +334,9 @@ This replaces the former +/-4-division target. No analog vertical offset is adde
 The1mV/div quantum is this project's rounding
 policy, not an assumed hardware grid: the driver returns actual scale. A
 too-small read-back is retried with larger commands (at most8); a hardware
-clamp causes an explicit error before SRP. Horizontal rounding may enlarge the
-physical meas plateau, so the vertical requirement is rechecked using the final
-effective width before pulsing. Actual scale governs clipping checks/calibration.
+clamp causes an explicit error before SRP. Full diagnostic records recheck the
+width-scaled requirement if horizontal rounding extends the plateau. Actual
+scale governs clipping checks and calibration.
 
 If any captured source sample clips, the next batch's scale floor doubles within
 the existing attempt/time limits. Existing selection rejects clipped response

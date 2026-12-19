@@ -54,9 +54,10 @@ classdef SampleTransient < TestModes.BaseMode
       Real frames only; actual transfer length/time axis are authoritative.
       Block vertical scale is rounded UP to1mV/div and read-back checked.
       Internal vertical_reference_peak/window (defaultNaN) carry previous
-      window raw-voltage evidence supplied by RetentionAdaptive. Required
-      V/div is peak*effective_meas/reference_window/2, rechecked after timebase
-      rounding. Extrema target the central +/-2 divisions (four total), with
+      window raw-voltage evidence supplied by RetentionAdaptive. Response-only
+      V/div uses peak/2. Full diagnostic records scale that value by
+      effective_meas/reference_window and recheck it after timebase rounding.
+      Extrema target the central +/-2 divisions (four total), with
       zero scope voltage centered; raw real-frame clipping is checked before
       averaging. A too-small read-back is retried with a larger command; range
       clamp fails before SRP. Results.verticalSelection saves this decision
@@ -397,7 +398,11 @@ classdef SampleTransient < TestModes.BaseMode
             if hasReference
                 validateattributes(P.vertical_reference_peak,{'numeric'},{'scalar','real','finite','nonnegative'});
                 validateattributes(P.vertical_reference_window,{'numeric'},{'scalar','real','finite','positive'});
-                minimumScale=max(minimumScale,P.vertical_reference_peak*requestedWidth/P.vertical_reference_window/2);
+                referenceScale=P.vertical_reference_peak/2;
+                if ~P.response_only
+                    referenceScale=referenceScale*requestedWidth/P.vertical_reference_window;
+                end
+                minimumScale=max(minimumScale,referenceScale);
             end
             [P.vertical_scale,scaleCommand]=obj.setBlockVertical(minimumScale);
             % Enable the final acquisition/frame layout BEFORE negotiating
@@ -495,7 +500,7 @@ classdef SampleTransient < TestModes.BaseMode
                 minimumRearmGap=(ratio-1)*actualDuration,transferSlack=4/H.sample_rate, ...
                 prefillTime=prefill,holdoffTime=setup.holdoffTime,rearmExtraTime=P.rearm_extra_time, ...
                 reservedSlack=slack,requiredRearmGap=prefill+setup.holdoffTime+slack);
-            if hasReference
+            if hasReference && ~P.response_only
                 minimumScale=max(minimumScale,P.vertical_reference_peak*T.meas_t_pulse/P.vertical_reference_window/2);
                 if P.vertical_scale<minimumScale
                     [P.vertical_scale,scaleCommand]=obj.setBlockVertical(minimumScale);

@@ -595,12 +595,13 @@ classdef RetentionAdaptive < TestModes.BaseMode
                 B=prior.batches;
                 peaks=max(abs([B.scopeVoltageMin]),abs([B.scopeVoltageMax]));
                 widths=[B.effective_window];
-                slopes=peaks./widths;
-                slopes(~isfinite(slopes) | widths<=0)=-Inf;
-                [slope,index]=max(slopes);
-                assert(isfinite(slope),'RetentionAdaptive:VerticalReference','No finite previous-window voltage extrema.');
+                score=peaks;
+                if ~P.response_only, score=peaks./widths; end
+                score(~isfinite(score) | ~isfinite(widths) | widths<=0)=-Inf;
+                [best,index]=max(score);
+                assert(isfinite(best),'RetentionAdaptive:VerticalReference','No finite previous-window voltage extrema.');
                 peak=peaks(index); referenceWindow=widths(index);
-                scale=peak*(win/referenceWindow)/2;
+                scale=peak/2;
             end
             if abs(gss*read)>=1e-4, read=sign(read)*.9e-4/gss; end
             obj.Transient.update_parameter(mode=mode,conductance=gss,VRead=read, ...

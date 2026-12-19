@@ -25,7 +25,7 @@ independent `steady_block_counts` are rejected (empty/matching legacy values wor
 `conditioning_block_budget` sets FSS/Servo repeat to round(budget/block_counts),
 independent of real measurement frame counts. At least two conditioning frames
 are required for drift estimation; an impossible schedule fails before hardware.
-The dashboard uses50 blocks x20 repeats, about20.08s conditioning per group.
+The flow-check dashboard uses 2, 4 and 8 blocks per shot and 20 conditioning repeats.
 Acquisition/transfer and Servo measurement/back pulses add time. Back-enabled
 later windows run their own full Servo, with bound failures refreshing local Gss.
 Actual scope timing can extend end dwell/capture padding at V_rest; retain those
@@ -34,7 +34,7 @@ read-back timing records when comparing phases. Strict convergence is unchanged.
 The dashboard enables `RetentionAdaptive.self.response_only` for formal gate
 and source. It captures the requested interval starting at the measurement gate
 rise, validates timebase read-back and transferred time coverage, and keeps the
-programmed measurement plateau fixed. Gate uses VZero and averages all 10,000
+programmed measurement plateau fixed. Gate uses VZero and averages all requested
 frames with the first source window's batch size, without gate pre/post-baseline
 selection or between-batch FSS. Formal source selects finite, unclipped
 responses and subtracts the mean of the same frame's measured pre-rise samples.

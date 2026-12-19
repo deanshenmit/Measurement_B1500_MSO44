@@ -93,15 +93,16 @@ hashing and locks use .NET and do not require Java. No private key crosses the s
 
 ### 1. Run an experiment (`main_exp.m`)
 
-The current RetentionAdaptive dashboard shares50 descending blocks per shot
-across FSS, Servo and measurement. A1000-block conditioning budget gives20 FSS/Servo
-repeats (about20.08s of conditioning); measurement counts remain unchanged.
+The RetentionAdaptive dashboard runs a flow check with 40 gate frames and
+40, 10 and 1 source frames at 0.4 ms, 0.4 s and 4 s. It shares 2, 4 and 8
+descending blocks per shot across FSS, Servo and measurement, using 0.5 V
+descending steps and a 200 µs pulse period. FSS and Servo use 20 repeats.
 The parent copies the full pulse template into all three independent instances.
 The dashboard records only the response of formal gate and source shots,
 starting at the measurement gate rise. Scope read-back must match the
 requested duration within one sample before any formal pulses; it cannot
 extend the programmed plateau. Gate uses VZero and the first source batch
-size, averaging all 10,000 acquired responses across those batches. Source
+size and averages all acquired responses. Source
 and gate share the same pre-rise and response windows. Both save the baseline
 samples separately. Source subtracts their mean before frame averaging. The
 dashboard uses up to 128 pre-rise samples, capped at half the base interval.

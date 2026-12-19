@@ -77,8 +77,8 @@ globalCfg.Dut  = 'Wc100Lg10S5T1';       % Device Identifier
 % globalCfg.Wafer = 'Test';  % Wafer Identifier
 % globalCfg.Chip = '';                  % Sample Identifier
 % globalCfg.Dut  = 'test';       % Device Identifier
-globalCfg.Comments     = '';
-globalCfg.CatalogNote  = 'Testing RetentionAdaptive';
+globalCfg.Comments     = 'FastDebug';
+globalCfg.CatalogNote  = 'Fast RetentionAdaptive flow check';
 globalCfg.PromptForNote = false;
 
 % --- B. Execution Settings ---
@@ -113,21 +113,21 @@ globalCfg.cooldownTime = 1; % Seconds
 
 testOverrides = struct();
 testOverrides.global.gateSafetyEnabled = true;
-% Gate and the first source window share this batch size. Keep the existing
-% batch limit until capacity and trigger acceptance are verified with response-only capture.
+% Flow check: acquire one full batch per path. Use a 4 s terminal single shot
+% to exercise the no-back path and data finalization in the same run.
 testOverrides.RetentionAdaptive.self = struct( ...
-    batch_counts=[40 10 1],max_batches=[750 30 30],response_only=true,response_prerise_points=128, ...
+    horizontal_windows=[.0004 .4 4],gate_count=40,target_counts=[40 10 1], ...
+    batch_counts=[40 10 1],max_batches=[3 3 3],response_only=true,response_prerise_points=128, ...
     steady_min_length=30,steady_attempts=1,steady_max_seconds=600, ...
-    block_counts=50,conditioning_block_budget=1000, ...
-    check_minimum_time_budget=true,max_window_seconds=[20000 20000 86400]);
+    block_counts=[2 4 8], ...
+    check_minimum_time_budget=true,max_window_seconds=[180 240 120]);
 % The interrupted run often had 1–3 mV residuals. Start at 3 mV with
 % a 30-frame extrapolation (1.5 conditioning groups) and two stable checks.
 % Iteration exhaustion is not accepted as steady state. Gate safety limits remain enforced.
 testOverrides.RetentionAdaptive.FindSteadyState.self = struct( ...
     FastFrame_count=20,error_threshold=3e-3,min_steps=4,stable_batches=2,max_steps=12);
-% Shared50 blocks/shot in FSS, Servo and measurement; FSS/Servo repeat is
-% budget/block_counts =1000/50=20 (~20.08s conditioning before IO) per window.
-% Real measurement batch counts are [40 10 1]. The steady-state stage
+% FSS, Servo and measurement share the per-window blocks. FSS and Servo
+% each use 20 conditioning frames. The steady-state stage
 % stops on its wall-time or iteration budget if convergence is unverified.
 % Formal measurements use only the response. Dedicated FSS/Servo still use
 % their own feedback signals. 50mV/div avoids observed20mV/div clipping.
@@ -135,10 +135,9 @@ testOverrides.RetentionAdaptive.SampleTransient.self = struct(vertical_scale=.05
 testOverrides.RetentionAdaptive.PulseParamServo.self = struct(vertical_scale=.05,FastFrame_count=20);
 testOverrides.RetentionAdaptive.GateCheck.self = struct( ...
     V_start=-.2,V_stop=.2,V_step=.1);
-% Each descending pulse reserves at least 370us below threshold; even three
-% complete 30us edge/plateau envelopes in a sliding millisecond total <=90us.
+% GateSafety audits both polarities and actual serialized pulse timing.
 testOverrides.RetentionAdaptive.SampleTransient.PulseTrainDescVBlock.self = ...
-    struct(desc_t_period=400e-6);
+    struct(desc_V_step=.5,desc_t_period=200e-6);
 % SetConductance is reached via every initial/recovery FindSteadyState.
 testOverrides.RetentionAdaptive.FindSteadyState.SetConductance.self = ...
     struct(t_pulse_reset=50e-6,t_cap=100e-6);
